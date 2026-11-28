@@ -41,7 +41,8 @@ Exemples :
     python controle_scan_jev.py --travail UpperJaw.stl \\
         --scanbody ScanbodyUpper.stl --antagoniste LowerJaw.stl
 
-Variables d'environnement :
+Variables d'environnement (ou fichier .env à côté du script, voir
+.env.example ; une variable déjà définie dans le système est prioritaire) :
     TYPESAFE_API_KEY   clé API Jev (obligatoire sauf avec --sans-jev)
     TYPESAFE_API_URL   défaut : https://jevtypesafeai.com/api/v1/decide
 """
@@ -68,6 +69,38 @@ from PIL import Image
 
 pv.OFF_SCREEN = True
 warnings.filterwarnings("ignore", category=pv.PyVistaFutureWarning)
+
+
+def load_env_file(path: str) -> bool:
+    """
+    Charge un fichier .env (lignes CLE=valeur, # pour les commentaires).
+    Les variables déjà définies dans l'environnement ne sont pas écrasées.
+    Accepte l'UTF-8 et l'UTF-16 (fichiers créés par PowerShell).
+    """
+
+    if not os.path.isfile(path):
+        return False
+    raw = open(path, "rb").read()
+    encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    for line in raw.decode(encoding).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.lower().startswith("export "):
+            key = key[7:].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+    return True
+
+
+# .env à côté du script, puis dans le dossier courant
+load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+load_env_file(os.path.join(os.getcwd(), ".env"))
 
 TYPESAFE_API_URL = os.getenv(
     "TYPESAFE_API_URL",
@@ -1367,8 +1400,9 @@ def main():
         api_key = os.getenv("TYPESAFE_API_KEY")
         if not api_key:
             raise SystemExit(
-                "TYPESAFE_API_KEY n'est pas définie (utilise --sans-jev pour "
-                "ne générer que les rendus)."
+                "TYPESAFE_API_KEY n'est pas définie : ajoute-la dans un "
+                "fichier .env à côté du script (voir .env.example), ou "
+                "utilise --sans-jev pour ne générer que les rendus."
             )
 
     # Liste des cas : (nom du patient, dossier ou None, fichiers ou None)
