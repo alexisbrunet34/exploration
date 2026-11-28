@@ -1,2 +1,3 @@
-./renders_test
-./cas_patient
+/renders_test
+/cas_patient
+.venv
