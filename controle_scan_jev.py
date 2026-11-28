@@ -7,6 +7,12 @@ de la plupart des scanners intra-oraux) :
     - arcade de travail  (ex. UpperJaw.stl)       obligatoire
     - scan du scanbody   (ex. ScanbodyUpper.stl)  recommandé
     - antagoniste        (ex. LowerJaw.stl)       recommandé
+    - pré-opératoire     (ex. PreOpLowerJaw.stl)  facultatif
+
+Sans scan scanbody, l'arcade de travail est celle du scan pré-opératoire
+et le site implantaire est la zone qui diffère entre les deux. Sans l'un
+ni l'autre, le cas est analysé quand même mais part en contrôle humain.
+Les autres STL du dossier sont ignorés et listés dans le rapport.
 
 Étapes :
     1. Analyse : nettoyage, repère de l'arcade, petits trous, localisation
@@ -42,7 +48,6 @@ Variables d'environnement :
 
 import argparse
 import base64
-import glob
 import html
 import io
 import json
@@ -74,7 +79,11 @@ ROLES = {
     "travail": ("#E8E4D9", "beige", "arcade de travail"),
     "scanbody": ("#E6A57E", "orange", "scan du scanbody"),
     "antagoniste": ("#9EC1E6", "bleu", "arcade antagoniste"),
+    "preop": ("#B7D7A8", "vert", "scan pré-opératoire de l'arcade de travail"),
 }
+
+# Ordre de chargement / d'affichage des rôles
+ROLE_ORDER = ("travail", "scanbody", "preop", "antagoniste")
 
 # Contour ouvert plus petit que cette diagonale (mm) = trou, pas découpe
 HOLE_MAX_SIZE_MM = 25.0
@@ -99,48 +108,94 @@ IMAGE_SIZE = 1024
 # CHARGEMENT
 # ============================================================
 
+def _jaw_of(name: str):
+    n = name.lower()
+    if any(k in n for k in ("upper", "maxil", "superieur", "sup_")):
+        return "maxillaire"
+    if any(k in n for k in ("lower", "mandib", "inferieur", "inf_")):
+        return "mandibule"
+    return None
+
+
+def list_stl(folder: str) -> list:
+    # os.listdir plutôt que glob *.stl + *.STL : sous Windows les deux
+    # motifs renvoient les mêmes fichiers
+    return sorted(
+        os.path.join(folder, f) for f in os.listdir(folder)
+        if f.lower().endswith(".stl")
+        and os.path.isfile(os.path.join(folder, f))
+    )
+
+
 def detect_files(folder: str) -> dict:
-    """Attribue un rôle à chaque STL d'un dossier d'après son nom."""
+    """
+    Attribue un rôle à chaque STL d'un dossier d'après son nom.
 
-    files = sorted(glob.glob(os.path.join(folder, "*.stl")))
-    files += sorted(glob.glob(os.path.join(folder, "*.STL")))
+    - *scanbody*            -> scan du scanbody
+    - *preop* / *pre_op*    -> scan pré-opératoire (avant traitement)
+    - upper/lower/maxil...  -> arcades
+    - autres fichiers       -> ignorés (listés dans le rapport)
 
-    def jaw_of(name):
-        n = name.lower()
-        if any(k in n for k in ("upper", "maxil", "superieur", "sup_")):
-            return "maxillaire"
-        if any(k in n for k in ("lower", "mandib", "inferieur", "inf_")):
-            return "mandibule"
-        return None
+    Arcade de travail : celle du scanbody, sinon celle du scan
+    pré-opératoire, sinon inconnue (le maxillaire est alors pris par
+    défaut et une alerte est levée).
+    """
 
-    scanbody, jaws = None, {}
-    for f in files:
+    scanbodies, preops, jaws, ignored = {}, {}, {}, []
+    for f in list_stl(folder):
         name = os.path.basename(f)
-        if "scanbody" in name.lower() or "scan_body" in name.lower():
-            scanbody = f
-        elif jaw_of(name):
-            jaws[jaw_of(name)] = f
+        n = name.lower().replace("-", "").replace("_", "").replace(" ", "")
+        jaw = _jaw_of(name)
+        if "scanbody" in n:
+            scanbodies[jaw] = f
+        elif "preop" in n:
+            preops[jaw] = f
+        elif jaw:
+            jaws[jaw] = f
+        else:
+            ignored.append(name)
 
-    if scanbody is None:
+    if not jaws:
         raise ValueError(
-            "Aucun fichier contenant 'scanbody' dans le dossier : "
-            "utilise --travail / --scanbody / --antagoniste."
+            "Aucune arcade (UpperJaw / LowerJaw...) trouvée dans le dossier."
         )
 
-    jaw = jaw_of(os.path.basename(scanbody))
-    if jaw is None or jaw not in jaws:
-        raise ValueError(
-            "Impossible de savoir à quelle arcade appartient le scanbody : "
-            "utilise --travail / --scanbody / --antagoniste."
-        )
+    def pick(candidates):
+        """(arcade, fichier) d'un scanbody ou préop, si une seule arcade."""
+        known = {k: v for k, v in candidates.items() if k in jaws}
+        if len(known) >= 1:
+            jaw = sorted(known)[0]
+            return jaw, known[jaw]
+        if None in candidates and len(jaws) == 1:
+            jaw = next(iter(jaws))
+            return jaw, candidates[None]
+        return None, None
 
+    jaw, scanbody = pick(scanbodies)
+    preop_jaw, preop = pick(preops)
+    if jaw is None:
+        jaw = preop_jaw
+    if preop_jaw != jaw:
+        if preop:
+            ignored.append(os.path.basename(preop))
+        preop = None
+    # Fichiers scanbody / préop non utilisés
+    for f in list(scanbodies.values()) + list(preops.values()):
+        if f not in (scanbody, preop) and os.path.basename(f) not in ignored:
+            ignored.append(os.path.basename(f))
+
+    arcade = jaw
+    if jaw is None:
+        jaw = "maxillaire" if "maxillaire" in jaws else "mandibule"
     other = "mandibule" if jaw == "maxillaire" else "maxillaire"
 
     return {
         "travail": jaws[jaw],
         "scanbody": scanbody,
+        "preop": preop,
         "antagoniste": jaws.get(other),
-        "arcade": jaw,
+        "arcade": arcade,
+        "ignores": sorted(ignored),
     }
 
 
@@ -302,7 +357,7 @@ def holes_near(holes, center, radius):
 
 def analyze_case(files: dict, roi_override=None) -> dict:
     scans, debris = {}, {}
-    for role in ("travail", "scanbody", "antagoniste"):
+    for role in ROLE_ORDER:
         if files.get(role):
             scans[role], debris[role] = load_scan(files[role])
 
@@ -318,6 +373,13 @@ def analyze_case(files: dict, roi_override=None) -> dict:
     if "scanbody" in scans:
         sb, superposition = locate_scanbody(scans["scanbody"], travail)
 
+    # Sans scanbody séparé : le site implantaire est la zone de l'arcade
+    # de travail absente du scan pré-opératoire (scanbody vissé sur
+    # l'arcade, pilier de cicatrisation retiré...)
+    zone_preop, diff_preop = None, None
+    if "scanbody" not in scans and "preop" in scans:
+        zone_preop, diff_preop = locate_scanbody(travail, scans["preop"])
+
     occlusion = None
     if "antagoniste" in scans:
         occlusion = occlusion_analysis(scans["antagoniste"], travail)
@@ -327,14 +389,26 @@ def analyze_case(files: dict, roi_override=None) -> dict:
     if roi_override is not None:
         roi_center = np.asarray(roi_override, dtype=float)
         roi_radius = ROI_RADIUS_MIN_MM
-    elif sb is not None:
-        roi_center = sb["centre"]
-        roi_radius = max(ROI_RADIUS_MIN_MM, 0.75 * sb["taille_mm"])
+    elif sb is not None or zone_preop is not None:
+        site = sb if sb is not None else zone_preop
+        roi_center = site["centre"]
+        roi_radius = max(ROI_RADIUS_MIN_MM, 0.75 * site["taille_mm"])
 
     # Alertes déterministes
     alertes = []
+    if files.get("arcade") is None:
+        alertes.append(
+            "Arcade de travail inconnue (ni fichier scanbody ni scan "
+            "pré-opératoire) : maxillaire pris par défaut, site implantaire "
+            "non localisé."
+        )
     if "scanbody" not in scans:
         alertes.append("Aucun fichier scanbody fourni.")
+        if "preop" in scans and zone_preop is None:
+            alertes.append(
+                "Aucune différence nette entre l'arcade de travail et le "
+                "scan pré-opératoire : site implantaire non localisé."
+            )
     elif sb is None:
         alertes.append(
             "Scanbody non détecté : le scan scanbody ne diffère pas de "
@@ -371,6 +445,8 @@ def analyze_case(files: dict, roi_override=None) -> dict:
         "trans": trans,
         "scanbody_site": sb,
         "superposition": superposition,
+        "zone_preop": zone_preop,
+        "diff_preop": diff_preop,
         "occlusion": occlusion,
         "roi_center": roi_center,
         "roi_radius": roi_radius,
@@ -398,6 +474,8 @@ def compute_metrics(a: dict) -> dict:
         "arcade_de_travail": a["files"].get("arcade") or "inconnue",
         "fichiers": fichiers,
     }
+    if a["files"].get("ignores"):
+        metrics["fichiers_ignores"] = a["files"]["ignores"]
 
     if a["superposition"] is not None:
         metrics["superposition_scanbody_arcade"] = a["superposition"]
@@ -406,6 +484,13 @@ def compute_metrics(a: dict) -> dict:
             "taille_mm": round(a["scanbody_site"]["taille_mm"], 1),
             "centre_mm": np.round(a["scanbody_site"]["centre"], 2).tolist(),
         }
+    if a["diff_preop"] is not None:
+        metrics["comparaison_preop"] = dict(a["diff_preop"])
+        if a["zone_preop"] is not None:
+            metrics["comparaison_preop"]["zone_modifiee"] = {
+                "taille_mm": round(a["zone_preop"]["taille_mm"], 1),
+                "centre_mm": np.round(a["zone_preop"]["centre"], 2).tolist(),
+            }
     if a["occlusion"] is not None:
         metrics["occlusion"] = a["occlusion"]
 
@@ -471,12 +556,16 @@ VIEW_DESCRIPTIONS = {
     "occlusion_a": "arcades en occlusion, vue latérale côté A",
     "occlusion_b": "arcades en occlusion, vue latérale côté B (opposé à A)",
     "occlusale_antagoniste": "arcade antagoniste seule, vue occlusale",
+    "occlusale_preop": "scan pré-opératoire seul, vue occlusale",
     "scanbody_occlusal": "agrandissement du scanbody, vue occlusale",
     "scanbody_a": "agrandissement du scanbody, vue latérale côté A",
     "scanbody_b": "agrandissement du scanbody, vue latérale côté B",
     "scanbody_oblique": "agrandissement du scanbody, vue oblique à 45°",
     "site_occlusal": "arcade de travail autour du site implantaire, vue occlusale",
     "site_oblique": "arcade de travail autour du site implantaire, vue oblique",
+    "site_preop_occlusal": (
+        "scan pré-opératoire autour du site implantaire, vue occlusale"
+    ),
 }
 
 
@@ -510,6 +599,15 @@ def render_views(a: dict, output_dir: str) -> dict:
             float(scans["scanbody"].length),
             "Scan scanbody - vue occlusale",
             zoom=1.2, holes=a["holes"]["scanbody"],
+        )
+
+    if "preop" in scans:
+        pre = scans["preop"]
+        paths["occlusale_preop"] = _shoot(
+            [(pre, "preop")], out("occlusale_preop"),
+            np.asarray(pre.center), occ, long_ax, float(pre.length),
+            "Pre-operatoire - vue occlusale",
+            zoom=1.2, holes=a["holes"]["preop"],
         )
 
     if "antagoniste" in scans:
@@ -566,14 +664,24 @@ def render_views(a: dict, output_dir: str) -> dict:
                     direction, up, roi_r * 2, label, holes=site_holes,
                 )
 
+        if "preop" in scans:
+            pre_site = clip_region(scans["preop"], roi_c, roi_r, occ)
+            if pre_site is not None:
+                paths["site_preop_occlusal"] = _shoot(
+                    [(pre_site, "preop")], out("site_preop_occlusal"),
+                    roi_c, occ, long_ax, roi_r * 2,
+                    "Site - pre-operatoire - occlusal",
+                    holes=holes_near(a["holes"]["preop"], roi_c, roi_r),
+                )
+
     # Grilles de contrôle visuel local (non envoyées à Jev)
     globales = [paths[k] for k in (
-        "occlusale_travail", "occlusale_scanbody",
+        "occlusale_travail", "occlusale_scanbody", "occlusale_preop",
         "occlusion_a", "occlusion_b",
     ) if k in paths]
     zooms = [paths[k] for k in (
         "scanbody_occlusal", "scanbody_a", "scanbody_b", "scanbody_oblique",
-        "site_occlusal", "site_oblique",
+        "site_occlusal", "site_oblique", "site_preop_occlusal",
     ) if k in paths]
     if globales:
         _grid(globales, os.path.join(output_dir, "grille_globale.png"))
@@ -596,6 +704,42 @@ def encode_image_base64(image_path: str, max_size: int = 1024,
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
+def _context(metrics: dict) -> str:
+    """Explique à Jev comment le site implantaire a été localisé."""
+
+    fichiers = metrics["fichiers"]
+    if "scanbody" in fichiers:
+        return (
+            "Le scan du scanbody est une reprise locale de l'arcade de "
+            "travail avec le scanbody vissé sur l'implant. Le scanbody a été "
+            "localisé automatiquement comme la zone de ce scan absente de "
+            "l'arcade de travail ; les agrandissements sont centrés dessus."
+        )
+    if "preop" in fichiers:
+        found = "zone_modifiee" in metrics.get("comparaison_preop", {})
+        return (
+            "Il n'y a pas de scan scanbody séparé : le scanbody, s'il a été "
+            "scanné, se trouve directement sur l'arcade de travail. Le scan "
+            "pré-opératoire montre la même arcade avant traitement. "
+            + (
+                "La zone de l'arcade de travail absente du scan "
+                "pré-opératoire a été localisée automatiquement (site "
+                "implantaire présumé) ; les agrandissements site_* sont "
+                "centrés dessus."
+                if found else
+                "Aucune zone modifiée n'a pu être localisée "
+                "automatiquement ; examine les vues globales."
+            )
+        )
+    return (
+        "Il n'y a ni scan scanbody séparé ni scan pré-opératoire : "
+        "l'arcade de travail n'a pas pu être identifiée (le maxillaire est "
+        "pris par défaut) et le site implantaire n'a pas été localisé. "
+        "Examine les vues globales des deux arcades pour repérer un "
+        "scanbody ou un site implantaire."
+    )
+
+
 def build_state(metrics: dict, image_names: list) -> str:
     legend = "\n".join(
         f"- {ROLES[role][1]} : {ROLES[role][2]} ({info['fichier']})"
@@ -611,10 +755,7 @@ def build_state(metrics: dict, image_names: list) -> str:
         "alignés dans le même repère :\n"
         f"{legend}\n\n"
 
-        "Le scan du scanbody est une reprise locale de l'arcade de travail "
-        "avec le scanbody vissé sur l'implant. Le scanbody a été localisé "
-        "automatiquement comme la zone de ce scan absente de l'arcade de "
-        "travail ; les agrandissements sont centrés dessus.\n\n"
+        f"{_context(metrics)}\n\n"
 
         "Vues fournies :\n"
         f"{views}\n\n"
@@ -762,10 +903,7 @@ def find_patient_folders(root: str) -> list:
     folders = []
     for entry in sorted(os.listdir(root), key=str.lower):
         path = os.path.join(root, entry)
-        if os.path.isdir(path) and (
-            glob.glob(os.path.join(path, "*.stl"))
-            or glob.glob(os.path.join(path, "*.STL"))
-        ):
+        if os.path.isdir(path) and list_stl(path):
             folders.append((entry, path))
     return folders
 
@@ -775,7 +913,7 @@ def _safe_name(name: str) -> str:
 
 
 def _check_files(files: dict):
-    for role in ("travail", "scanbody", "antagoniste"):
+    for role in ROLE_ORDER:
         if files.get(role) and not os.path.isfile(files[role]):
             raise FileNotFoundError(f"Fichier introuvable : {files[role]}")
 
@@ -787,9 +925,11 @@ def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
     _check_files(files)
 
     print("Fichiers :")
-    for role in ("travail", "scanbody", "antagoniste"):
+    for role in ROLE_ORDER:
         print(f"  {role:12s} : {files.get(role) or '(absent)'}")
     print(f"  arcade de travail : {files.get('arcade') or 'inconnue'}")
+    if files.get("ignores"):
+        print(f"  ignorés : {', '.join(files['ignores'])}")
 
     print("\n1. Analyse...")
     analysis = analyze_case(files, roi_override=roi)
@@ -924,7 +1064,12 @@ ul.alerts { margin: 0; padding-left: 20px; }
 ul.alerts li { color: var(--warn-fg); }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
 .kv dt { color: var(--muted); }
-.kv dd { margin: 0; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .kv { grid-template-columns: 1fr; gap: 0; }
+  .kv dd { margin-bottom: 8px; }
+}
+.sub { overflow-wrap: anywhere; }
 .gallery {
   display: grid; gap: 12px;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -1011,8 +1156,16 @@ def _patient_section(res: dict) -> str:
         kv.append(("Écart superposition (médian / p90)",
                    f"{sup['ecart_median_mm']} / {sup['ecart_p90_mm']} mm"))
     sb = m.get("scanbody_detecte")
-    kv.append(("Scanbody détecté",
-               f"oui, {sb['taille_mm']} mm" if sb else "non"))
+    if "scanbody" in m["fichiers"]:
+        kv.append(("Scanbody détecté",
+                   f"oui, {sb['taille_mm']} mm" if sb else "non"))
+    pre = m.get("comparaison_preop")
+    if pre:
+        zm = pre.get("zone_modifiee")
+        kv.append(("Zone modifiée vs pré-opératoire",
+                   f"oui, {zm['taille_mm']} mm" if zm else "non détectée"))
+    if m.get("fichiers_ignores"):
+        kv.append(("Fichiers ignorés", ", ".join(m["fichiers_ignores"])))
     occ = m.get("occlusion")
     if occ:
         kv.append(("Distance minimale entre arcades",
@@ -1168,6 +1321,8 @@ def parse_args():
     p.add_argument("--travail", help="STL de l'arcade de travail")
     p.add_argument("--scanbody", help="STL du scan scanbody")
     p.add_argument("--antagoniste", help="STL de l'arcade antagoniste")
+    p.add_argument("--preop", help="STL pré-opératoire de l'arcade de travail "
+                   "(utilisé pour localiser le site sans scan scanbody)")
     p.add_argument("--arcade", choices=["maxillaire", "mandibule"],
                    help="arcade de travail (sinon déduite des noms)")
     p.add_argument("--roi", help="impose le centre des agrandissements "
@@ -1187,6 +1342,7 @@ def _files_from_args(args) -> dict:
         "travail": args.travail,
         "scanbody": args.scanbody,
         "antagoniste": args.antagoniste,
+        "preop": args.preop,
         "arcade": (
             "mandibule" if any(k in name for k in ("lower", "mandib"))
             else "maxillaire" if any(k in name for k in ("upper", "maxil"))
