@@ -1,0 +1,25 @@
+# Utilisation : voir README.md
+#   docker compose run --rm controle                 # lot ./cas_patient
+#   docker compose run --rm controle --lot --export ./export
+#   docker compose run --rm tests
+
+services:
+  controle:
+    build: .
+    image: controle-scan-jev
+    # Fichiers produits au nom de l'utilisateur du PC (Linux/macOS) ;
+    # UID et GID se règlent dans .env si besoin (voir .env.example)
+    user: "${UID:-1000}:${GID:-1000}"
+    # Le dossier du projet est monté comme dossier de travail : le script
+    # y lit cas_patient/ et .env, et y écrit renders_test/ et export/
+    volumes:
+      - .:/travail
+
+  tests:
+    image: controle-scan-jev
+    build: .
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /app
+    entrypoint: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    command: ["tests"]
+    profiles: ["dev"]
