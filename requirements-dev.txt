@@ -1,0 +1,3 @@
+# Outils de développement : python -m pip install -r requirements-dev.txt
+-r requirements.txt
+pytest>=8.0

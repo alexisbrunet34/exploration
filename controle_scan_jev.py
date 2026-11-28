@@ -25,6 +25,10 @@ Les autres STL du dossier sont ignorés et listés dans le rapport.
     4. Rapport HTML autonome (rapport.html dans le dossier de sortie,
        images intégrées) : synthèse de tous les cas, mesures, alertes,
        décision et vues de chacun.
+    5. Avec --export : export des cas pour la page de validation par un
+       prothésiste (vues sans contours rouges, modèles 3D compressés).
+       La décision de Jev est écrite à part et n'est jamais envoyée au
+       site : le prothésiste juge à l'aveugle.
 
 Organisation pour un lot de patients (un sous-dossier par patient) :
     cas_patient/
@@ -40,6 +44,14 @@ Exemples :
     python controle_scan_jev.py --dossier ./cas_patient/dupont_jean
     python controle_scan_jev.py --travail UpperJaw.stl \\
         --scanbody ScanbodyUpper.stl --antagoniste LowerJaw.stl
+    python controle_scan_jev.py --lot --export ./export --repetitions 3
+
+Export pour la page de validation (--export DOSSIER) :
+    DOSSIER/site/   à copier sur le serveur de validation
+    DOSSIER/prive/  décisions de Jev, groupes, mesures : reste sur le PC
+    --repetitions N appelle Jev N fois par cas (stabilité des décisions).
+    --part-test F   réserve une part F des cas à la mesure finale ; un cas
+                    garde toujours le même groupe d'un export à l'autre.
 
 Variables d'environnement (ou fichier .env à côté du script, voir
 .env.example ; une variable déjà définie dans le système est prioritaire) :
@@ -49,11 +61,14 @@ Variables d'environnement (ou fichier .env à côté du script, voir
 
 import argparse
 import base64
+import hashlib
 import html
 import io
 import json
 import os
 import re
+import shutil
+import tempfile
 import warnings
 from datetime import datetime
 
@@ -607,8 +622,15 @@ VIEW_DESCRIPTIONS = {
 }
 
 
-def render_views(a: dict, output_dir: str) -> dict:
+def render_views(a: dict, output_dir: str, show_holes: bool = True) -> dict:
+    """
+    Rendus du cas. Avec show_holes=False, les petits trous détectés ne
+    sont pas surlignés en rouge et les grilles de contrôle ne sont pas
+    produites (vues destinées au prothésiste, jugement à l'aveugle).
+    """
+
     os.makedirs(output_dir, exist_ok=True)
+    holes = a["holes"] if show_holes else {r: [] for r in a["holes"]}
 
     scans = a["scans"]
     center, occ, long_ax, trans = a["center"], a["occ"], a["long"], a["trans"]
@@ -627,7 +649,7 @@ def render_views(a: dict, output_dir: str) -> dict:
         [(travail, "travail")], out("occlusale_travail"),
         center, occ, long_ax, extent,
         "Arcade de travail - vue occlusale",
-        zoom=1.2, holes=a["holes"]["travail"],
+        zoom=1.2, holes=holes["travail"],
     )
 
     if "scanbody" in scans:
@@ -636,7 +658,7 @@ def render_views(a: dict, output_dir: str) -> dict:
             np.asarray(scans["scanbody"].center), occ, long_ax,
             float(scans["scanbody"].length),
             "Scan scanbody - vue occlusale",
-            zoom=1.2, holes=a["holes"]["scanbody"],
+            zoom=1.2, holes=holes["scanbody"],
         )
 
     if "preop" in scans:
@@ -645,7 +667,7 @@ def render_views(a: dict, output_dir: str) -> dict:
             [(pre, "preop")], out("occlusale_preop"),
             np.asarray(pre.center), occ, long_ax, float(pre.length),
             "Pre-operatoire - vue occlusale",
-            zoom=1.2, holes=a["holes"]["preop"],
+            zoom=1.2, holes=holes["preop"],
         )
 
     if "antagoniste" in scans:
@@ -666,7 +688,7 @@ def render_views(a: dict, output_dir: str) -> dict:
             [(ant, "antagoniste")], out("occlusale_antagoniste"),
             np.asarray(ant.center), -occ, long_ax, float(ant.length),
             "Antagoniste - vue occlusale",
-            zoom=1.2, holes=a["holes"]["antagoniste"],
+            zoom=1.2, holes=holes["antagoniste"],
         )
 
     roi_c, roi_r = a["roi_center"], a["roi_radius"]
@@ -677,7 +699,7 @@ def render_views(a: dict, output_dir: str) -> dict:
 
         if "scanbody" in scans:
             sb_part = clip_region(scans["scanbody"], roi_c, roi_r, occ)
-            sb_holes = holes_near(a["holes"]["scanbody"], roi_c, roi_r)
+            sb_holes = holes_near(holes["scanbody"], roi_c, roi_r)
             if sb_part is not None:
                 for name, direction, up, label in [
                     ("scanbody_occlusal", occ, long_ax, "Scanbody - occlusal"),
@@ -691,7 +713,7 @@ def render_views(a: dict, output_dir: str) -> dict:
                     )
 
         site = clip_region(travail, roi_c, roi_r, occ)
-        site_holes = holes_near(a["holes"]["travail"], roi_c, roi_r)
+        site_holes = holes_near(holes["travail"], roi_c, roi_r)
         if site is not None:
             for name, direction, up, label in [
                 ("site_occlusal", occ, long_ax, "Site implantaire - occlusal"),
@@ -709,7 +731,7 @@ def render_views(a: dict, output_dir: str) -> dict:
                     [(pre_site, "preop")], out("site_preop_occlusal"),
                     roi_c, occ, long_ax, roi_r * 2,
                     "Site - pre-operatoire - occlusal",
-                    holes=holes_near(a["holes"]["preop"], roi_c, roi_r),
+                    holes=holes_near(holes["preop"], roi_c, roi_r),
                 )
 
     # Grilles de contrôle visuel local (non envoyées à Jev)
@@ -721,9 +743,9 @@ def render_views(a: dict, output_dir: str) -> dict:
         "scanbody_occlusal", "scanbody_a", "scanbody_b", "scanbody_oblique",
         "site_occlusal", "site_oblique", "site_preop_occlusal",
     ) if k in paths]
-    if globales:
+    if show_holes and globales:
         _grid(globales, os.path.join(output_dir, "grille_globale.png"))
-    if zooms:
+    if show_holes and zooms:
         _grid(zooms, os.path.join(output_dir, "grille_zoom.png"))
 
     return paths
@@ -872,6 +894,14 @@ CRITERIA = {
 }
 
 
+# Empreinte des consignes envoyées à Jev : permet de savoir avec quelle
+# version du prompt chaque décision a été prise
+PROMPT_VERSION = hashlib.sha256(
+    (INSTRUCTIONS + json.dumps(CRITERIA, sort_keys=True, ensure_ascii=False))
+    .encode("utf-8")
+).hexdigest()[:12]
+
+
 def classify_with_jev(metrics: dict, image_paths: dict, api_key: str) -> dict:
     image_names = [n for n in VIEW_DESCRIPTIONS if n in image_paths]
 
@@ -966,8 +996,16 @@ def _check_files(files: dict):
 
 
 def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
-                 min_confidence: float) -> dict:
-    """Analyse, rendus et classification d'un cas. Retourne un résumé."""
+                 min_confidence: float, repetitions: int = 1,
+                 export_dir=None) -> dict:
+    """
+    Analyse, rendus et classification d'un cas. Retourne un résumé.
+
+    repetitions : nombre d'appels à Jev (mesure de stabilité). La décision
+    retenue est celle du premier appel ; les suivants sont enregistrés.
+    export_dir  : si fourni, exporte aussi le cas pour la page de
+    validation (voir export_case).
+    """
 
     _check_files(files)
 
@@ -997,6 +1035,7 @@ def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
         "sortie": out_dir,
         "jev": None,
         "confiance": None,
+        "jev_repetitions": [],
     }
 
     if api_key is None:
@@ -1004,19 +1043,51 @@ def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
         res["motif"] = "analyse sans Jev"
     else:
         print("\n3. Classification par Jev...")
-        result = classify_with_jev(metrics, images, api_key)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        decision, reason = final_decision(
-            result, analysis["alertes"], min_confidence,
-        )
-        res["jev"] = result
-        res["confiance"] = (
-            result.get("answers", {}).get("decision_production", {})
-            .get("confidence")
-        )
-        res["decision"], res["motif"] = decision, reason
+        for k in range(repetitions):
+            if repetitions > 1:
+                print(f"  Appel {k + 1}/{repetitions}")
+            try:
+                result = classify_with_jev(metrics, images, api_key)
+            except Exception as exc:
+                if k == 0:
+                    raise
+                # Un appel de répétition en échec n'invalide pas le cas
+                print(f"  ERREUR : {exc}")
+                res["jev_repetitions"].append(
+                    {"erreur": f"{type(exc).__name__} : {exc}"}
+                )
+                continue
+            decision, reason = final_decision(
+                result, analysis["alertes"], min_confidence,
+            )
+            answer = result.get("answers", {}).get("decision_production", {})
+            res["jev_repetitions"].append({
+                "choix": answer.get("choice"),
+                "confiance": answer.get("confidence"),
+                "decision": decision,
+                "motif": reason,
+                "reponse": result,
+            })
+            if k == 0:
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                res["jev"] = result
+                res["confiance"] = answer.get("confidence")
+                res["decision"], res["motif"] = decision, reason
+            else:
+                print(f"  -> {answer.get('choice')} "
+                      f"(confiance {answer.get('confidence')}) : {decision}")
 
     print(f"\nDÉCISION FINALE : {res['decision']}  ({res['motif']})")
+
+    if export_dir is not None:
+        print("\n4. Export pour la page de validation...")
+        # Un échec de l'export ne doit pas faire perdre l'analyse ni les
+        # appels à Jev déjà faits
+        try:
+            res["export"] = export_case(patient, files, analysis, export_dir)
+        except Exception as exc:
+            print(f"ERREUR D'EXPORT : {exc}")
+            res["erreur_export"] = f"{type(exc).__name__} : {exc}"
 
     with open(os.path.join(out_dir, "resultat.json"), "w",
               encoding="utf-8") as f:
@@ -1028,6 +1099,290 @@ def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
         )
     return res
 
+
+# ============================================================
+# EXPORT POUR LA PAGE DE VALIDATION
+# ============================================================
+#
+# Structure produite par --export DOSSIER :
+#
+#   DOSSIER/
+#     site/                      à copier sur le serveur de validation
+#       lot.json                 liste des cas (ordre de présentation)
+#       cas/<id>/vues/*.jpg      vues fixes, sans les contours rouges
+#       cas/<id>/modeles/*.drc   fichiers 3D compressés (Draco)
+#     prive/                     reste sur le PC, jamais envoyé au site
+#       decisions_jev.json       décisions de Jev, groupes, mesures
+#
+# Le site ne reçoit aucune information sur la décision de Jev ni sur les
+# détections automatiques : le prothésiste juge à l'aveugle.
+
+EXPORT_FORMAT_VERSION = 1
+EXPORT_JPEG_QUALITY = 85
+EXPORT_IMAGE_SIZE = 1024
+
+# 16 bits sur ~80 mm d'arcade : pas de quantification ~1,2 µm, très en
+# dessous de la précision d'un scanner intra-oral. L'écart réel est
+# mesuré pour chaque fichier et enregistré dans prive/.
+DRACO_QUANTIZATION_BITS = 16
+DRACO_COMPRESSION_LEVEL = 7
+
+EXPORT_MARKER = ".export_validation"
+
+
+def _draco():
+    try:
+        import DracoPy
+    except ImportError as exc:
+        raise RuntimeError(
+            "Le module DracoPy est nécessaire pour --export : "
+            "python -m pip install -r requirements.txt"
+        ) from exc
+    return DracoPy
+
+
+def case_id(patient: str) -> str:
+    """Identifiant du cas sur le site (nom du dossier, sans caractère gênant)."""
+    return _safe_name(patient)
+
+
+def _hash_unit(text: str) -> float:
+    """Nombre stable dans [0, 1) tiré d'un texte."""
+    return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16) / 2**32
+
+
+def case_group(cid: str, part_test: float) -> str:
+    """
+    Groupe du cas : 'test' (réservé à la mesure finale) ou 'ajustement'.
+    Dépend uniquement de l'identifiant : un cas garde son groupe d'un
+    export à l'autre, même si on ajoute des cas au lot.
+    """
+    return "test" if _hash_unit("groupe:" + cid) < part_test else "ajustement"
+
+
+def case_order_key(cid: str) -> float:
+    """Ordre de présentation mélangé, mais identique d'un export à l'autre."""
+    return _hash_unit("ordre:" + cid)
+
+
+def encode_mesh_draco(path: str):
+    """
+    Compresse un STL au format Draco, sans retirer ni simplifier aucune
+    partie du maillage. Retourne (données, infos).
+    """
+
+    draco = _draco()
+    mesh = pv.read(path).clean().triangulate()
+    points = np.asarray(mesh.points, dtype=np.float32)
+    faces = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
+    params = dict(
+        quantization_bits=DRACO_QUANTIZATION_BITS,
+        compression_level=DRACO_COMPRESSION_LEVEL,
+    )
+    data = draco.encode(points, faces, **params)
+
+    # Écart dû à la quantification : mesuré sur un encodage identique qui
+    # conserve l'ordre des sommets, pour comparer point à point
+    ref = draco.decode(draco.encode(points, faces, preserve_order=True,
+                                    **params))
+    ref_points = np.asarray(ref.points, dtype=np.float64).reshape(-1, 3)
+    if ref_points.shape != points.shape:
+        raise RuntimeError(f"Encodage Draco incohérent pour {path}")
+    ecart = float(np.linalg.norm(ref_points - points, axis=1).max())
+
+    return data, {
+        "nb_sommets": int(points.shape[0]),
+        "nb_triangles": int(faces.shape[0]),
+        "taille_stl_ko": round(os.path.getsize(path) / 1024),
+        "taille_ko": round(len(data) / 1024),
+        "ecart_max_um": round(ecart * 1000, 2),
+    }
+
+
+def _vec(v):
+    return None if v is None else np.round(np.asarray(v, dtype=float), 4).tolist()
+
+
+def export_case(patient: str, files: dict, analysis: dict,
+                export_dir: str) -> dict:
+    """
+    Exporte un cas pour la page de validation. Retourne un dict :
+      site  : entrée du cas dans site/lot.json
+      prive : mesures de l'export (taille, écart de compression...)
+    """
+
+    cid = case_id(patient)
+    case_dir = os.path.join(export_dir, "site", "cas", cid)
+    if os.path.isdir(case_dir):
+        shutil.rmtree(case_dir)
+    views_dir = os.path.join(case_dir, "vues")
+    models_dir = os.path.join(case_dir, "modeles")
+    os.makedirs(views_dir)
+    os.makedirs(models_dir)
+
+    # Vues fixes : mêmes cadrages que pour Jev, sans les trous surlignés
+    vues = []
+    with tempfile.TemporaryDirectory() as tmp:
+        pngs = render_views(analysis, tmp, show_holes=False)
+        for name in VIEW_DESCRIPTIONS:
+            if name not in pngs:
+                continue
+            img = Image.open(pngs[name]).convert("RGB")
+            img.thumbnail((EXPORT_IMAGE_SIZE, EXPORT_IMAGE_SIZE))
+            filename = f"{name}.jpg"
+            img.save(os.path.join(views_dir, filename), format="JPEG",
+                     quality=EXPORT_JPEG_QUALITY)
+            vues.append({
+                "nom": name,
+                "fichier": f"vues/{filename}",
+                "description": VIEW_DESCRIPTIONS[name],
+            })
+
+    # Modèles 3D : fichiers d'origine complets, dans leur repère commun
+    modeles, mesures = [], {}
+    for role in ROLE_ORDER:
+        if not files.get(role):
+            continue
+        data, info = encode_mesh_draco(files[role])
+        filename = f"{role}.drc"
+        with open(os.path.join(models_dir, filename), "wb") as f:
+            f.write(data)
+        modeles.append({
+            "role": role,
+            "fichier": f"modeles/{filename}",
+            "couleur": ROLES[role][0],
+            "libelle": ROLES[role][2],
+            "nb_triangles": info["nb_triangles"],
+            "taille_ko": info["taille_ko"],
+        })
+        mesures[role] = {"fichier_source": os.path.basename(files[role])} | info
+        print(f"  {role:12s} {info['taille_stl_ko']} Ko -> {info['taille_ko']} Ko"
+              f"  (écart max {info['ecart_max_um']} µm)")
+
+    # Repère de l'arcade et site implantaire : servent aux vues
+    # prédéfinies du viewer 3D (vue occlusale, zoom sur le site)
+    site = None
+    if analysis["roi_center"] is not None:
+        site = {
+            "centre": _vec(analysis["roi_center"]),
+            "rayon_mm": round(float(analysis["roi_radius"]), 2),
+        }
+
+    entry = {
+        "id": cid,
+        "arcade_de_travail": files.get("arcade") or "inconnue",
+        "vues": vues,
+        "modeles": modeles,
+        "repere": {
+            "centre": _vec(analysis["center"]),
+            "occlusal": _vec(analysis["occ"]),
+            "longitudinal": _vec(analysis["long"]),
+            "transversal": _vec(analysis["trans"]),
+        },
+        "site_implantaire": site,
+    }
+    return {"site": entry, "prive": {"modeles": mesures}}
+
+
+def _prepare_export_dir(export_dir: str):
+    """Vide un export précédent ; refuse un dossier qui n'en est pas un."""
+
+    marker = os.path.join(export_dir, EXPORT_MARKER)
+    if os.path.isdir(export_dir) and os.listdir(export_dir):
+        if not os.path.isfile(marker):
+            raise SystemExit(
+                f"{export_dir} n'est pas vide et ne vient pas d'un export : "
+                "choisis un autre dossier pour --export."
+            )
+        for sub in ("site", "prive"):
+            shutil.rmtree(os.path.join(export_dir, sub), ignore_errors=True)
+    os.makedirs(export_dir, exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write("Dossier généré par controle_scan_jev.py --export\n")
+
+
+def _jev_stability(runs: list):
+    """Part des appels réussis qui donnent le choix majoritaire."""
+
+    choices = [r["choix"] for r in runs if "choix" in r]
+    if len(choices) < 2:
+        return None
+    top = max(set(choices), key=choices.count)
+    return {
+        "choix_majoritaire": top,
+        "accord": round(choices.count(top) / len(choices), 3),
+        "nb_appels": len(choices),
+    }
+
+
+def write_export(results: list, export_dir: str, args) -> tuple:
+    """Écrit site/lot.json et prive/decisions_jev.json."""
+
+    date = datetime.now().isoformat(timespec="seconds")
+    site_cases, private_cases = [], []
+
+    for r in results:
+        cid = case_id(r["patient"])
+        record = {
+            "id": cid,
+            "patient": r["patient"],
+            "groupe": case_group(cid, args.part_test),
+            "statut": r["statut"],
+            "decision": r["decision"],
+            "motif": r["motif"],
+        }
+        if r["statut"] == "erreur" or "export" not in r:
+            record["erreur"] = r.get("erreur") or r.get(
+                "erreur_export", "export impossible")
+            record["sur_le_site"] = False
+            private_cases.append(record)
+            continue
+
+        runs = r.get("jev_repetitions", [])
+        record |= {
+            "sur_le_site": True,
+            "confiance": r["confiance"],
+            "alertes_automatiques": r["metrics"]["alertes_automatiques"],
+            "informations": r["metrics"]["informations"],
+            "jev_appels": [
+                {k: v for k, v in run.items() if k != "reponse"}
+                for run in runs
+            ],
+            "stabilite_jev": _jev_stability(runs),
+            "export": r["export"]["prive"],
+        }
+        private_cases.append(record)
+        site_cases.append(r["export"]["site"])
+
+    site_cases.sort(key=lambda c: case_order_key(c["id"]))
+
+    lot = {
+        "version": EXPORT_FORMAT_VERSION,
+        "date": date,
+        "cas": site_cases,
+    }
+    private = {
+        "version": EXPORT_FORMAT_VERSION,
+        "date": date,
+        "version_prompt": PROMPT_VERSION,
+        "seuil_confiance": args.seuil_confiance,
+        "repetitions": args.repetitions,
+        "part_test": args.part_test,
+        "jev": not args.sans_jev,
+        "cas": private_cases,
+    }
+
+    site_dir = os.path.join(export_dir, "site")
+    private_dir = os.path.join(export_dir, "prive")
+    os.makedirs(site_dir, exist_ok=True)
+    os.makedirs(private_dir, exist_ok=True)
+    lot_path = os.path.join(site_dir, "lot.json")
+    private_path = os.path.join(private_dir, "decisions_jev.json")
+    with open(lot_path, "w", encoding="utf-8") as f:
+        json.dump(lot, f, indent=2, ensure_ascii=False)
+    with open(private_path, "w", encoding="utf-8") as f:
+        json.dump(private, f, indent=2, ensure_ascii=False)
+    return lot_path, private_path
 
 # ============================================================
 # RAPPORT HTML
@@ -1384,7 +1739,24 @@ def parse_args():
     p.add_argument("--seuil-confiance", type=float, default=0.5)
     p.add_argument("--sans-jev", action="store_true",
                    help="analyse et rendus uniquement, sans appel à Jev")
-    return p.parse_args()
+    p.add_argument("--repetitions", type=int, default=1,
+                   help="nombre d'appels à Jev par cas, pour mesurer la "
+                   "stabilité de ses décisions (défaut : 1 ; la décision "
+                   "retenue est celle du premier appel)")
+    p.add_argument("--export", metavar="DOSSIER",
+                   help="exporte aussi les cas pour la page de validation : "
+                   "DOSSIER/site (à copier sur le serveur) et DOSSIER/prive "
+                   "(décisions de Jev, à garder sur le PC)")
+    p.add_argument("--part-test", type=float, default=0.3,
+                   help="avec --export : part des cas réservés à la mesure "
+                   "finale, jamais utilisés pour ajuster le prompt "
+                   "(défaut : 0.3)")
+    args = p.parse_args()
+    if args.repetitions < 1:
+        p.error("--repetitions doit être au moins 1.")
+    if not 0 <= args.part_test < 1:
+        p.error("--part-test doit être compris entre 0 et 1 (exclu).")
+    return args
 
 
 def _files_from_args(args) -> dict:
@@ -1443,6 +1815,10 @@ def main():
     else:
         raise SystemExit("Indique --lot, --dossier ou --travail.")
 
+    if args.export:
+        _draco()  # vérifie la dépendance avant de lancer le lot
+        _prepare_export_dir(args.export)
+
     results = []
     for k, (patient, folder, files) in enumerate(cases, 1):
         print("\n" + "=" * 60)
@@ -1460,6 +1836,7 @@ def main():
                 files["arcade"] = args.arcade
             results.append(process_case(
                 patient, files, out_dir, roi, api_key, args.seuil_confiance,
+                repetitions=args.repetitions, export_dir=args.export,
             ))
         except Exception as exc:  # un cas en échec ne bloque pas le lot
             print(f"ERREUR : {exc}")
@@ -1479,6 +1856,11 @@ def main():
     for r in results:
         print(f"  {r['patient']:30s} {r['decision']:20s} {r['motif']}")
     print(f"\nRapport HTML : {report}")
+
+    if args.export:
+        lot_path, private_path = write_export(results, args.export, args)
+        print(f"Export pour le site : {os.path.dirname(lot_path)}")
+        print(f"Décisions de Jev (à garder sur le PC) : {private_path}")
 
 
 if __name__ == "__main__":
