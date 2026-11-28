@@ -16,8 +16,9 @@ de la plupart des scanners intra-oraux) :
        globales + agrandissements du scanbody et du site implantaire.
     3. Classification par Jev, sécurisée par un seuil de confiance et
        des alertes automatiques.
-    4. Rapport HTML (rapport.html dans le dossier de sortie) : synthèse
-       de tous les cas, mesures, alertes, décision et vues de chacun.
+    4. Rapport HTML autonome (rapport.html dans le dossier de sortie,
+       images intégrées) : synthèse de tous les cas, mesures, alertes,
+       décision et vues de chacun.
 
 Organisation pour un lot de patients (un sous-dossier par patient) :
     cas_patient/
@@ -583,11 +584,12 @@ def render_views(a: dict, output_dir: str) -> dict:
 # CLASSIFICATION PAR JEV
 # ============================================================
 
-def encode_image_base64(image_path: str, max_size: int = 1024) -> str:
+def encode_image_base64(image_path: str, max_size: int = 1024,
+                        quality: int = 95) -> str:
     img = Image.open(image_path).convert("RGB")
     img.thumbnail((max_size, max_size))
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=95)
+    img.save(buf, format="JPEG", quality=quality)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
@@ -841,6 +843,9 @@ def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
 # RAPPORT HTML
 # ============================================================
 
+# Images intégrées au rapport (JPEG) : le fichier HTML est autonome
+REPORT_JPEG_QUALITY = 85
+
 DECISION_STYLES = {
     "CONFORME_PRODUCTION": ("ok", "Conforme production"),
     "NON_CONFORME": ("ko", "Non conforme"),
@@ -923,7 +928,7 @@ ul.alerts li { color: var(--warn-fg); }
 }
 .gallery figure { margin: 0; }
 .gallery img {
-  width: 100%; height: auto; display: block; border-radius: 6px;
+  cursor: zoom-in; width: 100%; height: auto; display: block; border-radius: 6px;
   border: 1px solid var(--border); background: #fff;
 }
 .gallery figcaption { font-size: .82rem; color: var(--muted); margin-top: 4px; }
@@ -933,6 +938,13 @@ pre {
 }
 details summary { cursor: pointer; color: var(--accent); margin-top: 12px; }
 .error { color: var(--err-fg); white-space: pre-wrap; }
+#lightbox {
+  position: fixed; inset: 0; display: none; align-items: center;
+  justify-content: center; background: rgba(0, 0, 0, .85);
+  cursor: zoom-out; padding: 16px; z-index: 10;
+}
+#lightbox.open { display: flex; }
+#lightbox img { max-width: 100%; max-height: 100%; border-radius: 6px; }
 """
 
 
@@ -952,7 +964,7 @@ def _jev_comments(res: dict) -> list:
     ]
 
 
-def _patient_section(res: dict, report_dir: str) -> str:
+def _patient_section(res: dict) -> str:
     e = html.escape
     pid = "p-" + _safe_name(res["patient"])
     parts = [
@@ -1033,11 +1045,12 @@ def _patient_section(res: dict, report_dir: str) -> str:
         for name in VIEW_DESCRIPTIONS:
             if name not in res["images"]:
                 continue
-            src = e(os.path.relpath(res["images"][name], report_dir)
-                    .replace(os.sep, "/"))
+            src = "data:image/jpeg;base64," + encode_image_base64(
+                res["images"][name], quality=REPORT_JPEG_QUALITY,
+            )
             parts.append(
-                f"<figure><a href='{src}' target='_blank'>"
-                f"<img src='{src}' loading='lazy' alt='{e(name)}'></a>"
+                f"<figure><img src='{src}' loading='lazy' alt='{e(name)}' "
+                f"title='Cliquer pour agrandir'>"
                 f"<figcaption>{e(VIEW_DESCRIPTIONS[name])}</figcaption>"
                 "</figure>"
             )
@@ -1110,8 +1123,25 @@ def write_html_report(results: list, report_dir: str, source: str) -> str:
 {''.join(rows)}
 </table></div>
 </section>
-{''.join(_patient_section(r, report_dir) for r in results)}
+{''.join(_patient_section(r) for r in results)}
 </main>
+<div id="lightbox"><img alt=""></div>
+<script>
+(function () {{
+  var box = document.getElementById("lightbox"), big = box.firstChild;
+  document.addEventListener("click", function (ev) {{
+    var t = ev.target;
+    if (t.matches(".gallery img")) {{
+      big.src = t.src; big.alt = t.alt; box.classList.add("open");
+    }} else if (box.contains(t)) {{
+      box.classList.remove("open");
+    }}
+  }});
+  document.addEventListener("keydown", function (ev) {{
+    if (ev.key === "Escape") box.classList.remove("open");
+  }});
+}})();
+</script>
 </body>
 </html>
 """
