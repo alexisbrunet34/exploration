@@ -2,3 +2,5 @@
 /cas_patient
 /.idea/*
 /venv/*
+__pycache__/
+.env

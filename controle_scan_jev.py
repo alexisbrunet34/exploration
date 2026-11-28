@@ -7,6 +7,12 @@ de la plupart des scanners intra-oraux) :
     - arcade de travail  (ex. UpperJaw.stl)       obligatoire
     - scan du scanbody   (ex. ScanbodyUpper.stl)  recommandé
     - antagoniste        (ex. LowerJaw.stl)       recommandé
+    - pré-opératoire     (ex. PreOpLowerJaw.stl)  facultatif
+
+Sans scan scanbody, l'arcade de travail est celle du scan pré-opératoire
+et le site implantaire est la zone qui diffère entre les deux. Sans l'un
+ni l'autre, le cas est analysé quand même mais part en contrôle humain.
+Les autres STL du dossier sont ignorés et listés dans le rapport.
 
 Étapes :
     1. Analyse : nettoyage, repère de l'arcade, petits trous, localisation
@@ -16,25 +22,40 @@ de la plupart des scanners intra-oraux) :
        globales + agrandissements du scanbody et du site implantaire.
     3. Classification par Jev, sécurisée par un seuil de confiance et
        des alertes automatiques.
+    4. Rapport HTML autonome (rapport.html dans le dossier de sortie,
+       images intégrées) : synthèse de tous les cas, mesures, alertes,
+       décision et vues de chacun.
+
+Organisation pour un lot de patients (un sous-dossier par patient) :
+    cas_patient/
+        dupont_jean/   UpperJaw.stl  ScanbodyUpper.stl  LowerJaw.stl
+        martin_anne/   ...
+
+Installation (dans un venv) :
+    python -m pip install -r requirements.txt
 
 Exemples :
-    python controle_scan_jev.py --dossier ./cas_patient
+    python controle_scan_jev.py --lot                 # ./cas_patient
+    python controle_scan_jev.py --lot ./cas_patient --sans-jev
+    python controle_scan_jev.py --dossier ./cas_patient/dupont_jean
     python controle_scan_jev.py --travail UpperJaw.stl \\
         --scanbody ScanbodyUpper.stl --antagoniste LowerJaw.stl
-    python controle_scan_jev.py --dossier ./cas_patient --sans-jev
 
-Variables d'environnement :
+Variables d'environnement (ou fichier .env à côté du script, voir
+.env.example ; une variable déjà définie dans le système est prioritaire) :
     TYPESAFE_API_KEY   clé API Jev (obligatoire sauf avec --sans-jev)
     TYPESAFE_API_URL   défaut : https://jevtypesafeai.com/api/v1/decide
 """
 
 import argparse
 import base64
-import glob
+import html
 import io
 import json
 import os
+import re
 import warnings
+from datetime import datetime
 
 import numpy as np
 import pyvista as pv
@@ -49,6 +70,38 @@ from PIL import Image
 pv.OFF_SCREEN = True
 warnings.filterwarnings("ignore", category=pv.PyVistaFutureWarning)
 
+
+def load_env_file(path: str) -> bool:
+    """
+    Charge un fichier .env (lignes CLE=valeur, # pour les commentaires).
+    Les variables déjà définies dans l'environnement ne sont pas écrasées.
+    Accepte l'UTF-8 et l'UTF-16 (fichiers créés par PowerShell).
+    """
+
+    if not os.path.isfile(path):
+        return False
+    raw = open(path, "rb").read()
+    encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    for line in raw.decode(encoding).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.lower().startswith("export "):
+            key = key[7:].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = value
+    return True
+
+
+# .env à côté du script, puis dans le dossier courant
+load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+load_env_file(os.path.join(os.getcwd(), ".env"))
+
 TYPESAFE_API_URL = os.getenv(
     "TYPESAFE_API_URL",
     "https://jevtypesafeai.com/api/v1/decide",
@@ -59,7 +112,11 @@ ROLES = {
     "travail": ("#E8E4D9", "beige", "arcade de travail"),
     "scanbody": ("#E6A57E", "orange", "scan du scanbody"),
     "antagoniste": ("#9EC1E6", "bleu", "arcade antagoniste"),
+    "preop": ("#B7D7A8", "vert", "scan pré-opératoire de l'arcade de travail"),
 }
+
+# Ordre de chargement / d'affichage des rôles
+ROLE_ORDER = ("travail", "scanbody", "preop", "antagoniste")
 
 # Contour ouvert plus petit que cette diagonale (mm) = trou, pas découpe
 HOLE_MAX_SIZE_MM = 25.0
@@ -84,48 +141,94 @@ IMAGE_SIZE = 1024
 # CHARGEMENT
 # ============================================================
 
+def _jaw_of(name: str):
+    n = name.lower()
+    if any(k in n for k in ("upper", "maxil", "superieur", "sup_")):
+        return "maxillaire"
+    if any(k in n for k in ("lower", "mandib", "inferieur", "inf_")):
+        return "mandibule"
+    return None
+
+
+def list_stl(folder: str) -> list:
+    # os.listdir plutôt que glob *.stl + *.STL : sous Windows les deux
+    # motifs renvoient les mêmes fichiers
+    return sorted(
+        os.path.join(folder, f) for f in os.listdir(folder)
+        if f.lower().endswith(".stl")
+        and os.path.isfile(os.path.join(folder, f))
+    )
+
+
 def detect_files(folder: str) -> dict:
-    """Attribue un rôle à chaque STL d'un dossier d'après son nom."""
+    """
+    Attribue un rôle à chaque STL d'un dossier d'après son nom.
 
-    files = sorted(glob.glob(os.path.join(folder, "*.stl")))
-    files += sorted(glob.glob(os.path.join(folder, "*.STL")))
+    - *scanbody*            -> scan du scanbody
+    - *preop* / *pre_op*    -> scan pré-opératoire (avant traitement)
+    - upper/lower/maxil...  -> arcades
+    - autres fichiers       -> ignorés (listés dans le rapport)
 
-    def jaw_of(name):
-        n = name.lower()
-        if any(k in n for k in ("upper", "maxil", "superieur", "sup_")):
-            return "maxillaire"
-        if any(k in n for k in ("lower", "mandib", "inferieur", "inf_")):
-            return "mandibule"
-        return None
+    Arcade de travail : celle du scanbody, sinon celle du scan
+    pré-opératoire, sinon inconnue (le maxillaire est alors pris par
+    défaut et une alerte est levée).
+    """
 
-    scanbody, jaws = None, {}
-    for f in files:
+    scanbodies, preops, jaws, ignored = {}, {}, {}, []
+    for f in list_stl(folder):
         name = os.path.basename(f)
-        if "scanbody" in name.lower() or "scan_body" in name.lower():
-            scanbody = f
-        elif jaw_of(name):
-            jaws[jaw_of(name)] = f
+        n = name.lower().replace("-", "").replace("_", "").replace(" ", "")
+        jaw = _jaw_of(name)
+        if "scanbody" in n:
+            scanbodies[jaw] = f
+        elif "preop" in n:
+            preops[jaw] = f
+        elif jaw:
+            jaws[jaw] = f
+        else:
+            ignored.append(name)
 
-    if scanbody is None:
+    if not jaws:
         raise ValueError(
-            "Aucun fichier contenant 'scanbody' dans le dossier : "
-            "utilise --travail / --scanbody / --antagoniste."
+            "Aucune arcade (UpperJaw / LowerJaw...) trouvée dans le dossier."
         )
 
-    jaw = jaw_of(os.path.basename(scanbody))
-    if jaw is None or jaw not in jaws:
-        raise ValueError(
-            "Impossible de savoir à quelle arcade appartient le scanbody : "
-            "utilise --travail / --scanbody / --antagoniste."
-        )
+    def pick(candidates):
+        """(arcade, fichier) d'un scanbody ou préop, si une seule arcade."""
+        known = {k: v for k, v in candidates.items() if k in jaws}
+        if len(known) >= 1:
+            jaw = sorted(known)[0]
+            return jaw, known[jaw]
+        if None in candidates and len(jaws) == 1:
+            jaw = next(iter(jaws))
+            return jaw, candidates[None]
+        return None, None
 
+    jaw, scanbody = pick(scanbodies)
+    preop_jaw, preop = pick(preops)
+    if jaw is None:
+        jaw = preop_jaw
+    if preop_jaw != jaw:
+        if preop:
+            ignored.append(os.path.basename(preop))
+        preop = None
+    # Fichiers scanbody / préop non utilisés
+    for f in list(scanbodies.values()) + list(preops.values()):
+        if f not in (scanbody, preop) and os.path.basename(f) not in ignored:
+            ignored.append(os.path.basename(f))
+
+    arcade = jaw
+    if jaw is None:
+        jaw = "maxillaire" if "maxillaire" in jaws else "mandibule"
     other = "mandibule" if jaw == "maxillaire" else "maxillaire"
 
     return {
         "travail": jaws[jaw],
         "scanbody": scanbody,
+        "preop": preop,
         "antagoniste": jaws.get(other),
-        "arcade": jaw,
+        "arcade": arcade,
+        "ignores": sorted(ignored),
     }
 
 
@@ -287,7 +390,7 @@ def holes_near(holes, center, radius):
 
 def analyze_case(files: dict, roi_override=None) -> dict:
     scans, debris = {}, {}
-    for role in ("travail", "scanbody", "antagoniste"):
+    for role in ROLE_ORDER:
         if files.get(role):
             scans[role], debris[role] = load_scan(files[role])
 
@@ -303,6 +406,13 @@ def analyze_case(files: dict, roi_override=None) -> dict:
     if "scanbody" in scans:
         sb, superposition = locate_scanbody(scans["scanbody"], travail)
 
+    # Sans scanbody séparé : le site implantaire est la zone de l'arcade
+    # de travail absente du scan pré-opératoire (scanbody vissé sur
+    # l'arcade, pilier de cicatrisation retiré...)
+    zone_preop, diff_preop = None, None
+    if "scanbody" not in scans and "preop" in scans:
+        zone_preop, diff_preop = locate_scanbody(travail, scans["preop"])
+
     occlusion = None
     if "antagoniste" in scans:
         occlusion = occlusion_analysis(scans["antagoniste"], travail)
@@ -312,14 +422,29 @@ def analyze_case(files: dict, roi_override=None) -> dict:
     if roi_override is not None:
         roi_center = np.asarray(roi_override, dtype=float)
         roi_radius = ROI_RADIUS_MIN_MM
-    elif sb is not None:
-        roi_center = sb["centre"]
-        roi_radius = max(ROI_RADIUS_MIN_MM, 0.75 * sb["taille_mm"])
+    elif sb is not None or zone_preop is not None:
+        site = sb if sb is not None else zone_preop
+        roi_center = site["centre"]
+        roi_radius = max(ROI_RADIUS_MIN_MM, 0.75 * site["taille_mm"])
 
-    # Alertes déterministes
-    alertes = []
+    # Alertes déterministes. Le but est de vérifier que le scan est propre :
+    # - alertes : défaut de qualité du scan -> bloquent une validation ;
+    # - informations : contexte du dossier (pas de scanbody, arcade non
+    #   identifiée...) -> transmises à Jev, sans bloquer la validation.
+    alertes, informations = [], []
+    if files.get("arcade") is None:
+        informations.append(
+            "Arcade de travail inconnue (ni fichier scanbody ni scan "
+            "pré-opératoire) : maxillaire pris par défaut, site implantaire "
+            "non localisé."
+        )
     if "scanbody" not in scans:
-        alertes.append("Aucun fichier scanbody fourni.")
+        informations.append("Aucun fichier scanbody fourni.")
+        if "preop" in scans and zone_preop is None:
+            informations.append(
+                "Aucune différence nette entre l'arcade de travail et le "
+                "scan pré-opératoire : site implantaire non localisé."
+            )
     elif sb is None:
         alertes.append(
             "Scanbody non détecté : le scan scanbody ne diffère pas de "
@@ -356,10 +481,13 @@ def analyze_case(files: dict, roi_override=None) -> dict:
         "trans": trans,
         "scanbody_site": sb,
         "superposition": superposition,
+        "zone_preop": zone_preop,
+        "diff_preop": diff_preop,
         "occlusion": occlusion,
         "roi_center": roi_center,
         "roi_radius": roi_radius,
         "alertes": alertes,
+        "informations": informations,
     }
 
 
@@ -383,6 +511,8 @@ def compute_metrics(a: dict) -> dict:
         "arcade_de_travail": a["files"].get("arcade") or "inconnue",
         "fichiers": fichiers,
     }
+    if a["files"].get("ignores"):
+        metrics["fichiers_ignores"] = a["files"]["ignores"]
 
     if a["superposition"] is not None:
         metrics["superposition_scanbody_arcade"] = a["superposition"]
@@ -391,10 +521,18 @@ def compute_metrics(a: dict) -> dict:
             "taille_mm": round(a["scanbody_site"]["taille_mm"], 1),
             "centre_mm": np.round(a["scanbody_site"]["centre"], 2).tolist(),
         }
+    if a["diff_preop"] is not None:
+        metrics["comparaison_preop"] = dict(a["diff_preop"])
+        if a["zone_preop"] is not None:
+            metrics["comparaison_preop"]["zone_modifiee"] = {
+                "taille_mm": round(a["zone_preop"]["taille_mm"], 1),
+                "centre_mm": np.round(a["zone_preop"]["centre"], 2).tolist(),
+            }
     if a["occlusion"] is not None:
         metrics["occlusion"] = a["occlusion"]
 
     metrics["alertes_automatiques"] = a["alertes"]
+    metrics["informations"] = a["informations"]
     return metrics
 
 
@@ -456,12 +594,16 @@ VIEW_DESCRIPTIONS = {
     "occlusion_a": "arcades en occlusion, vue latérale côté A",
     "occlusion_b": "arcades en occlusion, vue latérale côté B (opposé à A)",
     "occlusale_antagoniste": "arcade antagoniste seule, vue occlusale",
+    "occlusale_preop": "scan pré-opératoire seul, vue occlusale",
     "scanbody_occlusal": "agrandissement du scanbody, vue occlusale",
     "scanbody_a": "agrandissement du scanbody, vue latérale côté A",
     "scanbody_b": "agrandissement du scanbody, vue latérale côté B",
     "scanbody_oblique": "agrandissement du scanbody, vue oblique à 45°",
     "site_occlusal": "arcade de travail autour du site implantaire, vue occlusale",
     "site_oblique": "arcade de travail autour du site implantaire, vue oblique",
+    "site_preop_occlusal": (
+        "scan pré-opératoire autour du site implantaire, vue occlusale"
+    ),
 }
 
 
@@ -495,6 +637,15 @@ def render_views(a: dict, output_dir: str) -> dict:
             float(scans["scanbody"].length),
             "Scan scanbody - vue occlusale",
             zoom=1.2, holes=a["holes"]["scanbody"],
+        )
+
+    if "preop" in scans:
+        pre = scans["preop"]
+        paths["occlusale_preop"] = _shoot(
+            [(pre, "preop")], out("occlusale_preop"),
+            np.asarray(pre.center), occ, long_ax, float(pre.length),
+            "Pre-operatoire - vue occlusale",
+            zoom=1.2, holes=a["holes"]["preop"],
         )
 
     if "antagoniste" in scans:
@@ -551,14 +702,24 @@ def render_views(a: dict, output_dir: str) -> dict:
                     direction, up, roi_r * 2, label, holes=site_holes,
                 )
 
+        if "preop" in scans:
+            pre_site = clip_region(scans["preop"], roi_c, roi_r, occ)
+            if pre_site is not None:
+                paths["site_preop_occlusal"] = _shoot(
+                    [(pre_site, "preop")], out("site_preop_occlusal"),
+                    roi_c, occ, long_ax, roi_r * 2,
+                    "Site - pre-operatoire - occlusal",
+                    holes=holes_near(a["holes"]["preop"], roi_c, roi_r),
+                )
+
     # Grilles de contrôle visuel local (non envoyées à Jev)
     globales = [paths[k] for k in (
-        "occlusale_travail", "occlusale_scanbody",
+        "occlusale_travail", "occlusale_scanbody", "occlusale_preop",
         "occlusion_a", "occlusion_b",
     ) if k in paths]
     zooms = [paths[k] for k in (
         "scanbody_occlusal", "scanbody_a", "scanbody_b", "scanbody_oblique",
-        "site_occlusal", "site_oblique",
+        "site_occlusal", "site_oblique", "site_preop_occlusal",
     ) if k in paths]
     if globales:
         _grid(globales, os.path.join(output_dir, "grille_globale.png"))
@@ -572,12 +733,49 @@ def render_views(a: dict, output_dir: str) -> dict:
 # CLASSIFICATION PAR JEV
 # ============================================================
 
-def encode_image_base64(image_path: str, max_size: int = 1024) -> str:
+def encode_image_base64(image_path: str, max_size: int = 1024,
+                        quality: int = 95) -> str:
     img = Image.open(image_path).convert("RGB")
     img.thumbnail((max_size, max_size))
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=95)
+    img.save(buf, format="JPEG", quality=quality)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def _context(metrics: dict) -> str:
+    """Explique à Jev comment le site implantaire a été localisé."""
+
+    fichiers = metrics["fichiers"]
+    if "scanbody" in fichiers:
+        return (
+            "Le scan du scanbody est une reprise locale de l'arcade de "
+            "travail avec le scanbody vissé sur l'implant. Le scanbody a été "
+            "localisé automatiquement comme la zone de ce scan absente de "
+            "l'arcade de travail ; les agrandissements sont centrés dessus."
+        )
+    if "preop" in fichiers:
+        found = "zone_modifiee" in metrics.get("comparaison_preop", {})
+        return (
+            "Il n'y a pas de scan scanbody séparé : le scanbody, s'il a été "
+            "scanné, se trouve directement sur l'arcade de travail. Le scan "
+            "pré-opératoire montre la même arcade avant traitement. "
+            + (
+                "La zone de l'arcade de travail absente du scan "
+                "pré-opératoire a été localisée automatiquement (site "
+                "implantaire présumé) ; les agrandissements site_* sont "
+                "centrés dessus."
+                if found else
+                "Aucune zone modifiée n'a pu être localisée "
+                "automatiquement ; examine les vues globales."
+            )
+        )
+    return (
+        "Il n'y a ni scan scanbody séparé ni scan pré-opératoire : aucun "
+        "site implantaire n'a été localisé et le maxillaire est pris comme "
+        "arcade de travail par défaut. C'est une situation normale : "
+        "l'absence de scanbody n'est PAS un défaut. Évalue la propreté des "
+        "deux arcades et de l'occlusion sur les vues globales."
+    )
 
 
 def build_state(metrics: dict, image_names: list) -> str:
@@ -590,15 +788,12 @@ def build_state(metrics: dict, image_names: list) -> str:
     )
 
     return (
-        "Contrôle qualité d'une empreinte numérique pour une prothèse "
-        "implanto-portée. L'export contient des fichiers STL séparés, "
+        "Contrôle qualité d'une empreinte numérique (scan intra-oral). "
+        "L'export contient des fichiers STL séparés, "
         "alignés dans le même repère :\n"
         f"{legend}\n\n"
 
-        "Le scan du scanbody est une reprise locale de l'arcade de travail "
-        "avec le scanbody vissé sur l'implant. Le scanbody a été localisé "
-        "automatiquement comme la zone de ce scan absente de l'arcade de "
-        "travail ; les agrandissements sont centrés dessus.\n\n"
+        f"{_context(metrics)}\n\n"
 
         "Vues fournies :\n"
         f"{views}\n\n"
@@ -616,54 +811,63 @@ def build_state(metrics: dict, image_names: list) -> str:
         "automatiquement. Leur absence signifie qu'aucun trou n'a été "
         "détecté.\n\n"
 
-        "Mesures géométriques et alertes automatiques :\n"
+        "Mesures géométriques, alertes automatiques (défauts de qualité) "
+        "et informations (contexte du dossier, ce ne sont pas des "
+        "défauts) :\n"
         f"{json.dumps(metrics, ensure_ascii=False)}\n"
     )
 
 
 INSTRUCTIONS = (
-    "Tu es un prothésiste dentaire senior spécialisé en implantologie "
-    "numérique et en contrôle qualité des empreintes CAO/FAO.\n\n"
+    "Tu es un prothésiste dentaire senior spécialisé en contrôle qualité "
+    "des empreintes numériques CAO/FAO.\n\n"
 
-    "OBJECTIF : décider si la prothèse implanto-portée peut être fabriquée "
-    "à partir de ces fichiers, sans nouvelle empreinte.\n\n"
+    "OBJECTIF : décider si le scan est PROPRE, c'est-à-dire exploitable au "
+    "laboratoire sans nouvelle empreinte.\n\n"
 
-    "Examine en priorité :\n"
-    "1. Le scanbody (vues scanbody_*) : géométrie complète et nette, sommet "
-    "et faces latérales capturés, méplat ou repère d'indexation visible, "
-    "pas de trou, de surface dédoublée ni de déformation.\n"
-    "2. Le site implantaire sur l'arcade de travail (vues site_*) : profil "
-    "d'émergence et gencive autour de l'implant lisibles, sans trou.\n"
-    "3. Les dents adjacentes et les zones de contact proximal.\n"
-    "4. L'occlusion (vues occlusion_*) : antagoniste présent et en contact "
-    "avec l'arcade de travail.\n"
-    "5. Les alertes automatiques fournies dans les mesures.\n\n"
+    "Examine :\n"
+    "1. Les arcades (vues occlusale_*) : dents complètes et nettes, faces "
+    "occlusales et zones de contact proximal capturées, pas de trou, de "
+    "surface dédoublée, de déformation, de bavure ni d'artefact (langue, "
+    "joue, coton, salive) sur les dents.\n"
+    "2. L'occlusion (vues occlusion_*) : antagoniste présent et en contact "
+    "avec l'arcade de travail, sans décalage aberrant.\n"
+    "3. SEULEMENT si des vues scanbody_* ou site_* sont fournies : "
+    "scanbody complet et net (sommet, faces latérales, méplat visible), "
+    "site implantaire lisible et sans trou.\n"
+    "4. Les alertes automatiques et les petits trous mesurés.\n\n"
 
     "RÈGLES :\n"
-    "- CONFORME_PRODUCTION : scanbody complet et net, site lisible, "
-    "occlusion enregistrée, aucun défaut critique visible. Les "
-    "irrégularités en périphérie des scans ne justifient pas un refus.\n"
-    "- NON_CONFORME : uniquement si un défaut VISIBLE et localisable "
-    "compromet la fabrication (scanbody incomplet, trou sur le site, "
-    "occlusion absente...).\n"
-    "- CONTROLE_HUMAIN : une zone critique ne peut pas être évaluée sur "
-    "les images fournies.\n\n"
+    "- L'absence de scanbody, de scan pré-opératoire ou de site "
+    "implantaire n'est PAS un défaut : ne pénalise jamais un dossier pour "
+    "cela. Les 'informations' des mesures sont du contexte, pas des "
+    "défauts.\n"
+    "- Les irrégularités en périphérie des scans (gencive, palais, bords "
+    "de découpe) ne justifient pas un refus.\n"
+    "- CONFORME_PRODUCTION : scans nets et complets sur les dents, "
+    "occlusion enregistrée, aucun défaut visible sur une zone utile.\n"
+    "- NON_CONFORME : un défaut VISIBLE et localisable sur une zone utile "
+    "(trou ou déformation sur une dent, scanbody incomplet, occlusion "
+    "absente ou décalée...).\n"
+    "- CONTROLE_HUMAIN : une zone utile ne peut pas être évaluée sur les "
+    "images fournies.\n\n"
 
     "Retourne une seule décision parmi les 3 choix."
 )
 
 CRITERIA = {
     "CONFORME_PRODUCTION": (
-        "Scanbody complet et net, site implantaire et occlusion "
-        "exploitables, aucun défaut critique visible."
+        "Scans propres : dents complètes et nettes, occlusion enregistrée, "
+        "scanbody net s'il y en a un, aucun défaut visible sur une zone "
+        "utile."
     ),
     "NON_CONFORME": (
-        "Un défaut critique visible et localisable empêche la fabrication "
-        "fiable sans reprise de l'empreinte."
+        "Un défaut visible et localisable sur une zone utile impose une "
+        "reprise de l'empreinte."
     ),
     "CONTROLE_HUMAIN": (
-        "Une zone critique indispensable ne peut pas être évaluée avec "
-        "certitude à partir des images fournies."
+        "Une zone utile ne peut pas être évaluée avec certitude à partir "
+        "des images fournies."
     ),
 }
 
@@ -732,66 +936,47 @@ def final_decision(result: dict, alertes: list, min_confidence: float):
     return choice, "décision Jev"
 
 
+
 # ============================================================
-# PROGRAMME PRINCIPAL
+# TRAITEMENT D'UN CAS / D'UN LOT
 # ============================================================
 
-def parse_args():
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--dossier", help="dossier contenant les STL (détection "
-                   "automatique des rôles d'après les noms de fichiers)")
-    p.add_argument("--travail", help="STL de l'arcade de travail")
-    p.add_argument("--scanbody", help="STL du scan scanbody")
-    p.add_argument("--antagoniste", help="STL de l'arcade antagoniste")
-    p.add_argument("--arcade", choices=["maxillaire", "mandibule"],
-                   help="arcade de travail (sinon déduite des noms)")
-    p.add_argument("--roi", help="impose le centre des agrandissements "
-                   "'x,y,z' en mm (sinon : scanbody détecté)")
-    p.add_argument("--sortie", default="./renders_test",
-                   help="dossier des images (défaut : ./renders_test)")
-    p.add_argument("--seuil-confiance", type=float, default=0.5)
-    p.add_argument("--sans-jev", action="store_true",
-                   help="analyse et rendus uniquement, sans appel à Jev")
-    return p.parse_args()
+def find_patient_folders(root: str) -> list:
+    """Sous-dossiers de `root` contenant au moins un STL (un par patient)."""
+
+    if not os.path.isdir(root):
+        raise SystemExit(f"Dossier introuvable : {root}")
+
+    folders = []
+    for entry in sorted(os.listdir(root), key=str.lower):
+        path = os.path.join(root, entry)
+        if os.path.isdir(path) and list_stl(path):
+            folders.append((entry, path))
+    return folders
 
 
-def main():
-    args = parse_args()
+def _safe_name(name: str) -> str:
+    return re.sub(r"[^\w.-]+", "_", name).strip("_") or "patient"
 
-    if args.dossier:
-        files = detect_files(args.dossier)
-    elif args.travail:
-        name = os.path.basename(args.travail).lower()
-        files = {
-            "travail": args.travail,
-            "scanbody": args.scanbody,
-            "antagoniste": args.antagoniste,
-            "arcade": (
-                "mandibule" if any(k in name for k in ("lower", "mandib"))
-                else "maxillaire" if any(k in name for k in ("upper", "maxil"))
-                else None
-            ),
-        }
-    else:
-        raise SystemExit("Indique --dossier ou --travail.")
 
-    if args.arcade:
-        files["arcade"] = args.arcade
-
-    for role in ("travail", "scanbody", "antagoniste"):
+def _check_files(files: dict):
+    for role in ROLE_ORDER:
         if files.get(role) and not os.path.isfile(files[role]):
             raise FileNotFoundError(f"Fichier introuvable : {files[role]}")
 
+
+def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
+                 min_confidence: float) -> dict:
+    """Analyse, rendus et classification d'un cas. Retourne un résumé."""
+
+    _check_files(files)
+
     print("Fichiers :")
-    for role in ("travail", "scanbody", "antagoniste"):
+    for role in ROLE_ORDER:
         print(f"  {role:12s} : {files.get(role) or '(absent)'}")
     print(f"  arcade de travail : {files.get('arcade') or 'inconnue'}")
-
-    roi = None
-    if args.roi:
-        roi = [float(x) for x in args.roi.replace(";", ",").split(",")]
-        if len(roi) != 3:
-            raise SystemExit("--roi doit être de la forme 'x,y,z'.")
+    if files.get("ignores"):
+        print(f"  ignorés : {', '.join(files['ignores'])}")
 
     print("\n1. Analyse...")
     analysis = analyze_case(files, roi_override=roi)
@@ -799,29 +984,501 @@ def main():
     print(json.dumps(metrics, indent=2, ensure_ascii=False))
 
     print("\n2. Rendus...")
-    images = render_views(analysis, args.sortie)
+    images = render_views(analysis, out_dir)
     for name, path in images.items():
         print(f"  {name:22s} {path}")
-    print(f"Grilles de contrôle visuel dans : {args.sortie}")
+    print(f"Grilles de contrôle visuel dans : {out_dir}")
 
-    if args.sans_jev:
-        return
+    res = {
+        "patient": patient,
+        "statut": "ok",
+        "metrics": metrics,
+        "images": images,
+        "sortie": out_dir,
+        "jev": None,
+        "confiance": None,
+    }
 
-    api_key = os.getenv("TYPESAFE_API_KEY")
-    if not api_key:
-        raise SystemExit(
-            "TYPESAFE_API_KEY n'est pas définie (utilise --sans-jev pour "
-            "ne générer que les rendus)."
+    if api_key is None:
+        res["decision"] = "NON_CLASSE"
+        res["motif"] = "analyse sans Jev"
+    else:
+        print("\n3. Classification par Jev...")
+        result = classify_with_jev(metrics, images, api_key)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        decision, reason = final_decision(
+            result, analysis["alertes"], min_confidence,
+        )
+        res["jev"] = result
+        res["confiance"] = (
+            result.get("answers", {}).get("decision_production", {})
+            .get("confidence")
+        )
+        res["decision"], res["motif"] = decision, reason
+
+    print(f"\nDÉCISION FINALE : {res['decision']}  ({res['motif']})")
+
+    with open(os.path.join(out_dir, "resultat.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(
+            {k: v for k, v in res.items() if k != "images"} | {
+                "images": {k: os.path.basename(v) for k, v in images.items()}
+            },
+            f, indent=2, ensure_ascii=False,
+        )
+    return res
+
+
+# ============================================================
+# RAPPORT HTML
+# ============================================================
+
+# Images intégrées au rapport (JPEG) : le fichier HTML est autonome
+REPORT_JPEG_QUALITY = 85
+
+DECISION_STYLES = {
+    "CONFORME_PRODUCTION": ("ok", "Conforme production"),
+    "NON_CONFORME": ("ko", "Non conforme"),
+    "CONTROLE_HUMAIN": ("warn", "Contrôle humain"),
+    "NON_CLASSE": ("neutral", "Non classé"),
+    "ERREUR": ("err", "Erreur"),
+}
+
+REPORT_CSS = """
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6677;
+  --border: #dde1e7; --accent: #2f6fdb;
+  --ok-bg: #e3f4e8; --ok-fg: #1d6b38;
+  --ko-bg: #fbe4e4; --ko-fg: #a12828;
+  --warn-bg: #fdf0d8; --warn-fg: #8a5800;
+  --neutral-bg: #e9ecf1; --neutral-fg: #48505e;
+  --err-bg: #f1dcea; --err-fg: #85245f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --card: #1d2129; --text: #e5e8ee; --muted: #9aa3b2;
+    --border: #2f3542; --accent: #6ea0ff;
+    --ok-bg: #173523; --ok-fg: #7fd69b;
+    --ko-bg: #401c1c; --ko-fg: #ff9b9b;
+    --warn-bg: #3d2f12; --warn-fg: #f3c56b;
+    --neutral-bg: #2a303b; --neutral-fg: #c3cad6;
+    --err-bg: #3b1a31; --err-fg: #f0a0d2;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 1.6rem; margin: 0 0 4px; }
+h2 { font-size: 1.25rem; margin: 0; }
+h3 { font-size: 1rem; margin: 20px 0 8px; color: var(--muted); }
+.sub { color: var(--muted); margin: 0 0 24px; }
+.card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;
+}
+.counters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.counter {
+  flex: 1 1 150px; background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px 16px;
+}
+.counter b { display: block; font-size: 1.6rem; }
+.counter span { color: var(--muted); font-size: .9rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td {
+  text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th { color: var(--muted); font-weight: 600; font-size: .85rem; }
+td.num { font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
+.badge {
+  display: inline-block; padding: 2px 10px; border-radius: 999px;
+  font-size: .82rem; font-weight: 600; white-space: nowrap;
+}
+.ok { background: var(--ok-bg); color: var(--ok-fg); }
+.ko { background: var(--ko-bg); color: var(--ko-fg); }
+.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.neutral { background: var(--neutral-bg); color: var(--neutral-fg); }
+.err { background: var(--err-bg); color: var(--err-fg); }
+.head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+        justify-content: space-between; }
+.motif { color: var(--muted); }
+ul.alerts { margin: 0; padding-left: 20px; }
+ul.alerts li { color: var(--warn-fg); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .kv { grid-template-columns: 1fr; gap: 0; }
+  .kv dd { margin-bottom: 8px; }
+}
+.sub { overflow-wrap: anywhere; }
+.gallery {
+  display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+.gallery figure { margin: 0; }
+.gallery img {
+  cursor: zoom-in; width: 100%; height: auto; display: block; border-radius: 6px;
+  border: 1px solid var(--border); background: #fff;
+}
+.gallery figcaption { font-size: .82rem; color: var(--muted); margin-top: 4px; }
+pre {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  padding: 12px; overflow-x: auto; font-size: .8rem;
+}
+details summary { cursor: pointer; color: var(--accent); margin-top: 12px; }
+.error { color: var(--err-fg); white-space: pre-wrap; }
+#lightbox {
+  position: fixed; inset: 0; display: none; align-items: center;
+  justify-content: center; background: rgba(0, 0, 0, .85);
+  cursor: zoom-out; padding: 16px; z-index: 10;
+}
+#lightbox.open { display: flex; }
+#lightbox img { max-width: 100%; max-height: 100%; border-radius: 6px; }
+"""
+
+
+def _badge(decision: str) -> str:
+    cls, label = DECISION_STYLES.get(decision, ("neutral", decision))
+    return f'<span class="badge {cls}">{html.escape(label)}</span>'
+
+
+def _jev_comments(res: dict) -> list:
+    """Champs textuels de la réponse Jev (justification, etc.)."""
+
+    answer = ((res.get("jev") or {}).get("answers") or {}).get(
+        "decision_production") or {}
+    return [
+        (k, v) for k, v in answer.items()
+        if k not in ("choice", "confidence") and isinstance(v, str) and v
+    ]
+
+
+def _patient_section(res: dict) -> str:
+    e = html.escape
+    pid = "p-" + _safe_name(res["patient"])
+    parts = [
+        f'<section class="card" id="{pid}">',
+        '<div class="head">',
+        f'<h2>{e(res["patient"])}</h2>',
+        f'<div>{_badge(res["decision"])} '
+        f'<span class="motif">{e(res.get("motif") or "")}</span></div>',
+        "</div>",
+    ]
+
+    if res["statut"] == "erreur":
+        parts.append(f'<p class="error">{e(res["erreur"])}</p></section>')
+        return "\n".join(parts)
+
+    m = res["metrics"]
+
+    # Fichiers
+    parts.append("<h3>Fichiers</h3><div class='table-wrap'><table>")
+    parts.append(
+        "<tr><th>Rôle</th><th>Fichier</th><th>Couleur</th><th>Sommets</th>"
+        "<th>Taille (mm)</th><th>Débris retirés</th><th>Petits trous</th></tr>"
+    )
+    for role, info in m["fichiers"].items():
+        parts.append(
+            f"<tr><td>{e(ROLES[role][2])}</td><td>{e(info['fichier'])}</td>"
+            f"<td>{e(info['couleur'])}</td>"
+            f"<td class='num'>{info['nb_sommets']}</td>"
+            f"<td class='num'>{info['taille_mm']}</td>"
+            f"<td class='num'>{info['debris_retires']}</td>"
+            f"<td class='num'>{info['petits_trous']}</td></tr>"
+        )
+    parts.append("</table></div>")
+
+    # Mesures clés
+    kv = [("Arcade de travail", m.get("arcade_de_travail"))]
+    sup = m.get("superposition_scanbody_arcade")
+    if sup:
+        kv.append(("Recouvrement scanbody/arcade",
+                   f"{sup['fraction_recouvrement'] * 100:.1f} %"))
+        kv.append(("Écart superposition (médian / p90)",
+                   f"{sup['ecart_median_mm']} / {sup['ecart_p90_mm']} mm"))
+    sb = m.get("scanbody_detecte")
+    if "scanbody" in m["fichiers"]:
+        kv.append(("Scanbody détecté",
+                   f"oui, {sb['taille_mm']} mm" if sb else "non"))
+    pre = m.get("comparaison_preop")
+    if pre:
+        zm = pre.get("zone_modifiee")
+        kv.append(("Zone modifiée vs pré-opératoire",
+                   f"oui, {zm['taille_mm']} mm" if zm else "non détectée"))
+    if m.get("fichiers_ignores"):
+        kv.append(("Fichiers ignorés", ", ".join(m["fichiers_ignores"])))
+    occ = m.get("occlusion")
+    if occ:
+        kv.append(("Distance minimale entre arcades",
+                   f"{occ['distance_min_mm']} mm"))
+        kv.append((f"Points en contact (< {occ['seuil_contact_mm']} mm)",
+                   occ["points_en_contact"]))
+    if res.get("confiance") is not None:
+        kv.append(("Confiance Jev", res["confiance"]))
+    parts.append("<h3>Mesures</h3><dl class='kv'>")
+    parts += [f"<dt>{e(k)}</dt><dd>{e(str(v))}</dd>" for k, v in kv]
+    parts.append("</dl>")
+
+    # Alertes
+    parts.append("<h3>Alertes automatiques</h3>")
+    if m["alertes_automatiques"]:
+        parts.append("<ul class='alerts'>")
+        parts += [f"<li>{e(a)}</li>" for a in m["alertes_automatiques"]]
+        parts.append("</ul>")
+    else:
+        parts.append("<p>Aucune.</p>")
+    if m.get("informations"):
+        parts.append("<h3>Informations</h3><ul>")
+        parts += [f"<li>{e(i)}</li>" for i in m["informations"]]
+        parts.append("</ul>")
+
+    # Avis Jev
+    comments = _jev_comments(res)
+    if comments:
+        parts.append("<h3>Avis Jev</h3>")
+        parts += [
+            f"<p><b>{e(k)} :</b> {e(v)}</p>" for k, v in comments
+        ]
+
+    # Images
+    if res["images"]:
+        parts.append("<h3>Vues</h3><div class='gallery'>")
+        for name in VIEW_DESCRIPTIONS:
+            if name not in res["images"]:
+                continue
+            src = "data:image/jpeg;base64," + encode_image_base64(
+                res["images"][name], quality=REPORT_JPEG_QUALITY,
+            )
+            parts.append(
+                f"<figure><img src='{src}' loading='lazy' alt='{e(name)}' "
+                f"title='Cliquer pour agrandir'>"
+                f"<figcaption>{e(VIEW_DESCRIPTIONS[name])}</figcaption>"
+                "</figure>"
+            )
+        parts.append("</div>")
+
+    parts.append("<details><summary>Mesures brutes (JSON)</summary><pre>"
+                 + e(json.dumps(m, indent=2, ensure_ascii=False))
+                 + "</pre></details>")
+    if res.get("jev"):
+        parts.append("<details><summary>Réponse Jev brute</summary><pre>"
+                     + e(json.dumps(res["jev"], indent=2, ensure_ascii=False))
+                     + "</pre></details>")
+
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def write_html_report(results: list, report_dir: str, source: str) -> str:
+    os.makedirs(report_dir, exist_ok=True)
+    e = html.escape
+    now = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    counts = {}
+    for r in results:
+        counts[r["decision"]] = counts.get(r["decision"], 0) + 1
+
+    counters = [
+        f"<div class='counter'><b>{len(results)}</b><span>cas analysés</span>"
+        "</div>"
+    ] + [
+        f"<div class='counter'><b>{counts[d]}</b>{_badge(d)}</div>"
+        for d in DECISION_STYLES if d in counts
+    ]
+
+    rows = []
+    for r in results:
+        m = r.get("metrics") or {}
+        alerts = m.get("alertes_automatiques")
+        rows.append(
+            "<tr>"
+            f"<td><a href='#p-{_safe_name(r['patient'])}'>"
+            f"{e(r['patient'])}</a></td>"
+            f"<td>{e(m.get('arcade_de_travail', '-'))}</td>"
+            f"<td>{_badge(r['decision'])}</td>"
+            f"<td class='num'>"
+            f"{'-' if r.get('confiance') is None else r['confiance']}</td>"
+            f"<td class='num'>{'-' if alerts is None else len(alerts)}</td>"
+            f"<td class='motif'>{e(r.get('motif') or '')}</td>"
+            "</tr>"
         )
 
-    print("\n3. Classification par Jev...")
-    result = classify_with_jev(metrics, images, api_key)
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    doc = f"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrôle des empreintes</title>
+<style>{REPORT_CSS}</style>
+</head>
+<body>
+<main>
+<h1>Contrôle qualité des empreintes implantaires</h1>
+<p class="sub">Source : {e(source)} · généré le {now}</p>
+<div class="counters">{''.join(counters)}</div>
+<section class="card">
+<h2>Synthèse</h2>
+<div class="table-wrap"><table>
+<tr><th>Patient</th><th>Arcade</th><th>Décision</th><th>Confiance</th>
+<th>Alertes</th><th>Motif</th></tr>
+{''.join(rows)}
+</table></div>
+</section>
+{''.join(_patient_section(r) for r in results)}
+</main>
+<div id="lightbox"><img alt=""></div>
+<script>
+(function () {{
+  var box = document.getElementById("lightbox"), big = box.firstChild;
+  document.addEventListener("click", function (ev) {{
+    var t = ev.target;
+    if (t.matches(".gallery img")) {{
+      big.src = t.src; big.alt = t.alt; box.classList.add("open");
+    }} else if (box.contains(t)) {{
+      box.classList.remove("open");
+    }}
+  }});
+  document.addEventListener("keydown", function (ev) {{
+    if (ev.key === "Escape") box.classList.remove("open");
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
+    path = os.path.join(report_dir, "rapport.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+    return path
 
-    decision, reason = final_decision(
-        result, analysis["alertes"], args.seuil_confiance,
-    )
-    print(f"\nDÉCISION FINALE : {decision}  ({reason})")
+
+# ============================================================
+# PROGRAMME PRINCIPAL
+# ============================================================
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--lot", nargs="?", const="./cas_patient",
+                   help="dossier dont chaque sous-dossier est un cas patient "
+                   "(défaut : ./cas_patient)")
+    p.add_argument("--dossier", help="dossier contenant les STL d'un seul "
+                   "cas (détection automatique des rôles d'après les noms)")
+    p.add_argument("--travail", help="STL de l'arcade de travail")
+    p.add_argument("--scanbody", help="STL du scan scanbody")
+    p.add_argument("--antagoniste", help="STL de l'arcade antagoniste")
+    p.add_argument("--preop", help="STL pré-opératoire de l'arcade de travail "
+                   "(utilisé pour localiser le site sans scan scanbody)")
+    p.add_argument("--arcade", choices=["maxillaire", "mandibule"],
+                   help="arcade de travail (sinon déduite des noms)")
+    p.add_argument("--roi", help="impose le centre des agrandissements "
+                   "'x,y,z' en mm (sinon : scanbody détecté ; pas en mode lot)")
+    p.add_argument("--sortie", default="./renders_test",
+                   help="dossier des images et du rapport "
+                   "(défaut : ./renders_test)")
+    p.add_argument("--seuil-confiance", type=float, default=0.5)
+    p.add_argument("--sans-jev", action="store_true",
+                   help="analyse et rendus uniquement, sans appel à Jev")
+    return p.parse_args()
+
+
+def _files_from_args(args) -> dict:
+    name = os.path.basename(args.travail).lower()
+    return {
+        "travail": args.travail,
+        "scanbody": args.scanbody,
+        "antagoniste": args.antagoniste,
+        "preop": args.preop,
+        "arcade": (
+            "mandibule" if any(k in name for k in ("lower", "mandib"))
+            else "maxillaire" if any(k in name for k in ("upper", "maxil"))
+            else None
+        ),
+    }
+
+
+def main():
+    args = parse_args()
+
+    roi = None
+    if args.roi:
+        if args.lot:
+            raise SystemExit("--roi n'est pas utilisable avec --lot.")
+        roi = [float(x) for x in args.roi.replace(";", ",").split(",")]
+        if len(roi) != 3:
+            raise SystemExit("--roi doit être de la forme 'x,y,z'.")
+
+    api_key = None
+    if not args.sans_jev:
+        api_key = os.getenv("TYPESAFE_API_KEY")
+        if not api_key:
+            raise SystemExit(
+                "TYPESAFE_API_KEY n'est pas définie : ajoute-la dans un "
+                "fichier .env à côté du script (voir .env.example), ou "
+                "utilise --sans-jev pour ne générer que les rendus."
+            )
+
+    # Liste des cas : (nom du patient, dossier ou None, fichiers ou None)
+    if args.lot:
+        folders = find_patient_folders(args.lot)
+        if not folders:
+            raise SystemExit(
+                f"Aucun sous-dossier contenant des STL dans {args.lot}."
+            )
+        cases = [(name, path, None) for name, path in folders]
+        source = args.lot
+    elif args.dossier:
+        name = os.path.basename(os.path.normpath(args.dossier))
+        cases = [(name, args.dossier, None)]
+        source = args.dossier
+    elif args.travail:
+        name = os.path.splitext(os.path.basename(args.travail))[0]
+        cases = [(name, None, _files_from_args(args))]
+        source = args.travail
+    else:
+        raise SystemExit("Indique --lot, --dossier ou --travail.")
+
+    results = []
+    for k, (patient, folder, files) in enumerate(cases, 1):
+        print("\n" + "=" * 60)
+        print(f"[{k}/{len(cases)}] {patient}")
+        print("=" * 60)
+
+        out_dir = (
+            os.path.join(args.sortie, _safe_name(patient))
+            if len(cases) > 1 or args.lot else args.sortie
+        )
+        try:
+            if files is None:
+                files = detect_files(folder)
+            if args.arcade:
+                files["arcade"] = args.arcade
+            results.append(process_case(
+                patient, files, out_dir, roi, api_key, args.seuil_confiance,
+            ))
+        except Exception as exc:  # un cas en échec ne bloque pas le lot
+            print(f"ERREUR : {exc}")
+            results.append({
+                "patient": patient,
+                "statut": "erreur",
+                "erreur": f"{type(exc).__name__} : {exc}",
+                "decision": "ERREUR",
+                "motif": "analyse impossible",
+            })
+
+    report = write_html_report(results, args.sortie, source)
+
+    print("\n" + "=" * 60)
+    print("RÉCAPITULATIF")
+    print("=" * 60)
+    for r in results:
+        print(f"  {r['patient']:30s} {r['decision']:20s} {r['motif']}")
+    print(f"\nRapport HTML : {report}")
 
 
 if __name__ == "__main__":
