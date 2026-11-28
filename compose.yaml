@@ -1,7 +1,10 @@
 # Utilisation : voir README.md
 #   docker compose run --rm controle                 # lot ./cas_patient
 #   docker compose run --rm controle --lot --export ./export
-#   docker compose run --rm tests
+#   docker compose run --rm serveur compte NOM       # compte de validation
+#   docker compose up -d serveur                     # page de validation
+#   docker compose --profile dev run --rm tests      # tests du script
+#   docker compose --profile dev run --rm tests-serveur
 
 services:
   controle:
@@ -22,4 +25,32 @@ services:
     working_dir: /app
     entrypoint: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     command: ["tests"]
+    profiles: ["dev"]
+
+  # Page de validation (sur le Raspberry Pi). N'écoute que sur la machine
+  # elle-même : c'est le tunnel qui l'expose sur internet, en HTTPS.
+  serveur:
+    build:
+      context: .
+      dockerfile: serveur/Dockerfile
+      target: base
+    image: validation-serveur
+    user: "${UID:-1000}:${GID:-1000}"
+    restart: unless-stopped
+    environment:
+      VALIDATION_COOKIE_SECURE: ${VALIDATION_COOKIE_SECURE:-1}
+      VALIDATION_ENTETE_IP: ${VALIDATION_ENTETE_IP:-}
+    volumes:
+      - ./donnees:/donnees          # comptes, base des réponses
+      - ./export/site:/lot:ro       # cas exportés par le script
+    ports:
+      - "127.0.0.1:${VALIDATION_PORT:-8000}:8000"
+
+  tests-serveur:
+    build:
+      context: .
+      dockerfile: serveur/Dockerfile
+      target: dev
+    image: validation-serveur-dev
+    user: "${UID:-1000}:${GID:-1000}"
     profiles: ["dev"]
