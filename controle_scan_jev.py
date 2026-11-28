@@ -25,6 +25,9 @@ Organisation pour un lot de patients (un sous-dossier par patient) :
         dupont_jean/   UpperJaw.stl  ScanbodyUpper.stl  LowerJaw.stl
         martin_anne/   ...
 
+Installation (dans un venv) :
+    python -m pip install -r requirements.txt
+
 Exemples :
     python controle_scan_jev.py --lot                 # ./cas_patient
     python controle_scan_jev.py --lot ./cas_patient --sans-jev
