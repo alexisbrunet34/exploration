@@ -16,12 +16,20 @@ de la plupart des scanners intra-oraux) :
        globales + agrandissements du scanbody et du site implantaire.
     3. Classification par Jev, sécurisée par un seuil de confiance et
        des alertes automatiques.
+    4. Rapport HTML (rapport.html dans le dossier de sortie) : synthèse
+       de tous les cas, mesures, alertes, décision et vues de chacun.
+
+Organisation pour un lot de patients (un sous-dossier par patient) :
+    cas_patient/
+        dupont_jean/   UpperJaw.stl  ScanbodyUpper.stl  LowerJaw.stl
+        martin_anne/   ...
 
 Exemples :
-    python controle_scan_jev.py --dossier ./cas_patient
+    python controle_scan_jev.py --lot                 # ./cas_patient
+    python controle_scan_jev.py --lot ./cas_patient --sans-jev
+    python controle_scan_jev.py --dossier ./cas_patient/dupont_jean
     python controle_scan_jev.py --travail UpperJaw.stl \\
         --scanbody ScanbodyUpper.stl --antagoniste LowerJaw.stl
-    python controle_scan_jev.py --dossier ./cas_patient --sans-jev
 
 Variables d'environnement :
     TYPESAFE_API_KEY   clé API Jev (obligatoire sauf avec --sans-jev)
@@ -31,10 +39,13 @@ Variables d'environnement :
 import argparse
 import base64
 import glob
+import html
 import io
 import json
 import os
+import re
 import warnings
+from datetime import datetime
 
 import numpy as np
 import pyvista as pv
@@ -732,66 +743,48 @@ def final_decision(result: dict, alertes: list, min_confidence: float):
     return choice, "décision Jev"
 
 
+
 # ============================================================
-# PROGRAMME PRINCIPAL
+# TRAITEMENT D'UN CAS / D'UN LOT
 # ============================================================
 
-def parse_args():
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--dossier", help="dossier contenant les STL (détection "
-                   "automatique des rôles d'après les noms de fichiers)")
-    p.add_argument("--travail", help="STL de l'arcade de travail")
-    p.add_argument("--scanbody", help="STL du scan scanbody")
-    p.add_argument("--antagoniste", help="STL de l'arcade antagoniste")
-    p.add_argument("--arcade", choices=["maxillaire", "mandibule"],
-                   help="arcade de travail (sinon déduite des noms)")
-    p.add_argument("--roi", help="impose le centre des agrandissements "
-                   "'x,y,z' en mm (sinon : scanbody détecté)")
-    p.add_argument("--sortie", default="./renders_test",
-                   help="dossier des images (défaut : ./renders_test)")
-    p.add_argument("--seuil-confiance", type=float, default=0.5)
-    p.add_argument("--sans-jev", action="store_true",
-                   help="analyse et rendus uniquement, sans appel à Jev")
-    return p.parse_args()
+def find_patient_folders(root: str) -> list:
+    """Sous-dossiers de `root` contenant au moins un STL (un par patient)."""
+
+    if not os.path.isdir(root):
+        raise SystemExit(f"Dossier introuvable : {root}")
+
+    folders = []
+    for entry in sorted(os.listdir(root), key=str.lower):
+        path = os.path.join(root, entry)
+        if os.path.isdir(path) and (
+            glob.glob(os.path.join(path, "*.stl"))
+            or glob.glob(os.path.join(path, "*.STL"))
+        ):
+            folders.append((entry, path))
+    return folders
 
 
-def main():
-    args = parse_args()
+def _safe_name(name: str) -> str:
+    return re.sub(r"[^\w.-]+", "_", name).strip("_") or "patient"
 
-    if args.dossier:
-        files = detect_files(args.dossier)
-    elif args.travail:
-        name = os.path.basename(args.travail).lower()
-        files = {
-            "travail": args.travail,
-            "scanbody": args.scanbody,
-            "antagoniste": args.antagoniste,
-            "arcade": (
-                "mandibule" if any(k in name for k in ("lower", "mandib"))
-                else "maxillaire" if any(k in name for k in ("upper", "maxil"))
-                else None
-            ),
-        }
-    else:
-        raise SystemExit("Indique --dossier ou --travail.")
 
-    if args.arcade:
-        files["arcade"] = args.arcade
-
+def _check_files(files: dict):
     for role in ("travail", "scanbody", "antagoniste"):
         if files.get(role) and not os.path.isfile(files[role]):
             raise FileNotFoundError(f"Fichier introuvable : {files[role]}")
+
+
+def process_case(patient: str, files: dict, out_dir: str, roi, api_key,
+                 min_confidence: float) -> dict:
+    """Analyse, rendus et classification d'un cas. Retourne un résumé."""
+
+    _check_files(files)
 
     print("Fichiers :")
     for role in ("travail", "scanbody", "antagoniste"):
         print(f"  {role:12s} : {files.get(role) or '(absent)'}")
     print(f"  arcade de travail : {files.get('arcade') or 'inconnue'}")
-
-    roi = None
-    if args.roi:
-        roi = [float(x) for x in args.roi.replace(";", ",").split(",")]
-        if len(roi) != 3:
-            raise SystemExit("--roi doit être de la forme 'x,y,z'.")
 
     print("\n1. Analyse...")
     analysis = analyze_case(files, roi_override=roi)
@@ -799,29 +792,452 @@ def main():
     print(json.dumps(metrics, indent=2, ensure_ascii=False))
 
     print("\n2. Rendus...")
-    images = render_views(analysis, args.sortie)
+    images = render_views(analysis, out_dir)
     for name, path in images.items():
         print(f"  {name:22s} {path}")
-    print(f"Grilles de contrôle visuel dans : {args.sortie}")
+    print(f"Grilles de contrôle visuel dans : {out_dir}")
 
-    if args.sans_jev:
-        return
+    res = {
+        "patient": patient,
+        "statut": "ok",
+        "metrics": metrics,
+        "images": images,
+        "sortie": out_dir,
+        "jev": None,
+        "confiance": None,
+    }
 
-    api_key = os.getenv("TYPESAFE_API_KEY")
-    if not api_key:
-        raise SystemExit(
-            "TYPESAFE_API_KEY n'est pas définie (utilise --sans-jev pour "
-            "ne générer que les rendus)."
+    if api_key is None:
+        res["decision"] = "NON_CLASSE"
+        res["motif"] = "analyse sans Jev"
+    else:
+        print("\n3. Classification par Jev...")
+        result = classify_with_jev(metrics, images, api_key)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        decision, reason = final_decision(
+            result, analysis["alertes"], min_confidence,
+        )
+        res["jev"] = result
+        res["confiance"] = (
+            result.get("answers", {}).get("decision_production", {})
+            .get("confidence")
+        )
+        res["decision"], res["motif"] = decision, reason
+
+    print(f"\nDÉCISION FINALE : {res['decision']}  ({res['motif']})")
+
+    with open(os.path.join(out_dir, "resultat.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(
+            {k: v for k, v in res.items() if k != "images"} | {
+                "images": {k: os.path.basename(v) for k, v in images.items()}
+            },
+            f, indent=2, ensure_ascii=False,
+        )
+    return res
+
+
+# ============================================================
+# RAPPORT HTML
+# ============================================================
+
+DECISION_STYLES = {
+    "CONFORME_PRODUCTION": ("ok", "Conforme production"),
+    "NON_CONFORME": ("ko", "Non conforme"),
+    "CONTROLE_HUMAIN": ("warn", "Contrôle humain"),
+    "NON_CLASSE": ("neutral", "Non classé"),
+    "ERREUR": ("err", "Erreur"),
+}
+
+REPORT_CSS = """
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6677;
+  --border: #dde1e7; --accent: #2f6fdb;
+  --ok-bg: #e3f4e8; --ok-fg: #1d6b38;
+  --ko-bg: #fbe4e4; --ko-fg: #a12828;
+  --warn-bg: #fdf0d8; --warn-fg: #8a5800;
+  --neutral-bg: #e9ecf1; --neutral-fg: #48505e;
+  --err-bg: #f1dcea; --err-fg: #85245f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c; --card: #1d2129; --text: #e5e8ee; --muted: #9aa3b2;
+    --border: #2f3542; --accent: #6ea0ff;
+    --ok-bg: #173523; --ok-fg: #7fd69b;
+    --ko-bg: #401c1c; --ko-fg: #ff9b9b;
+    --warn-bg: #3d2f12; --warn-fg: #f3c56b;
+    --neutral-bg: #2a303b; --neutral-fg: #c3cad6;
+    --err-bg: #3b1a31; --err-fg: #f0a0d2;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 1.6rem; margin: 0 0 4px; }
+h2 { font-size: 1.25rem; margin: 0; }
+h3 { font-size: 1rem; margin: 20px 0 8px; color: var(--muted); }
+.sub { color: var(--muted); margin: 0 0 24px; }
+.card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;
+}
+.counters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.counter {
+  flex: 1 1 150px; background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px 16px;
+}
+.counter b { display: block; font-size: 1.6rem; }
+.counter span { color: var(--muted); font-size: .9rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td {
+  text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th { color: var(--muted); font-weight: 600; font-size: .85rem; }
+td.num { font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
+.badge {
+  display: inline-block; padding: 2px 10px; border-radius: 999px;
+  font-size: .82rem; font-weight: 600; white-space: nowrap;
+}
+.ok { background: var(--ok-bg); color: var(--ok-fg); }
+.ko { background: var(--ko-bg); color: var(--ko-fg); }
+.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.neutral { background: var(--neutral-bg); color: var(--neutral-fg); }
+.err { background: var(--err-bg); color: var(--err-fg); }
+.head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+        justify-content: space-between; }
+.motif { color: var(--muted); }
+ul.alerts { margin: 0; padding-left: 20px; }
+ul.alerts li { color: var(--warn-fg); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; }
+.gallery {
+  display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+.gallery figure { margin: 0; }
+.gallery img {
+  width: 100%; height: auto; display: block; border-radius: 6px;
+  border: 1px solid var(--border); background: #fff;
+}
+.gallery figcaption { font-size: .82rem; color: var(--muted); margin-top: 4px; }
+pre {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  padding: 12px; overflow-x: auto; font-size: .8rem;
+}
+details summary { cursor: pointer; color: var(--accent); margin-top: 12px; }
+.error { color: var(--err-fg); white-space: pre-wrap; }
+"""
+
+
+def _badge(decision: str) -> str:
+    cls, label = DECISION_STYLES.get(decision, ("neutral", decision))
+    return f'<span class="badge {cls}">{html.escape(label)}</span>'
+
+
+def _jev_comments(res: dict) -> list:
+    """Champs textuels de la réponse Jev (justification, etc.)."""
+
+    answer = ((res.get("jev") or {}).get("answers") or {}).get(
+        "decision_production") or {}
+    return [
+        (k, v) for k, v in answer.items()
+        if k not in ("choice", "confidence") and isinstance(v, str) and v
+    ]
+
+
+def _patient_section(res: dict, report_dir: str) -> str:
+    e = html.escape
+    pid = "p-" + _safe_name(res["patient"])
+    parts = [
+        f'<section class="card" id="{pid}">',
+        '<div class="head">',
+        f'<h2>{e(res["patient"])}</h2>',
+        f'<div>{_badge(res["decision"])} '
+        f'<span class="motif">{e(res.get("motif") or "")}</span></div>',
+        "</div>",
+    ]
+
+    if res["statut"] == "erreur":
+        parts.append(f'<p class="error">{e(res["erreur"])}</p></section>')
+        return "\n".join(parts)
+
+    m = res["metrics"]
+
+    # Fichiers
+    parts.append("<h3>Fichiers</h3><div class='table-wrap'><table>")
+    parts.append(
+        "<tr><th>Rôle</th><th>Fichier</th><th>Couleur</th><th>Sommets</th>"
+        "<th>Taille (mm)</th><th>Débris retirés</th><th>Petits trous</th></tr>"
+    )
+    for role, info in m["fichiers"].items():
+        parts.append(
+            f"<tr><td>{e(ROLES[role][2])}</td><td>{e(info['fichier'])}</td>"
+            f"<td>{e(info['couleur'])}</td>"
+            f"<td class='num'>{info['nb_sommets']}</td>"
+            f"<td class='num'>{info['taille_mm']}</td>"
+            f"<td class='num'>{info['debris_retires']}</td>"
+            f"<td class='num'>{info['petits_trous']}</td></tr>"
+        )
+    parts.append("</table></div>")
+
+    # Mesures clés
+    kv = [("Arcade de travail", m.get("arcade_de_travail"))]
+    sup = m.get("superposition_scanbody_arcade")
+    if sup:
+        kv.append(("Recouvrement scanbody/arcade",
+                   f"{sup['fraction_recouvrement'] * 100:.1f} %"))
+        kv.append(("Écart superposition (médian / p90)",
+                   f"{sup['ecart_median_mm']} / {sup['ecart_p90_mm']} mm"))
+    sb = m.get("scanbody_detecte")
+    kv.append(("Scanbody détecté",
+               f"oui, {sb['taille_mm']} mm" if sb else "non"))
+    occ = m.get("occlusion")
+    if occ:
+        kv.append(("Distance minimale entre arcades",
+                   f"{occ['distance_min_mm']} mm"))
+        kv.append((f"Points en contact (< {occ['seuil_contact_mm']} mm)",
+                   occ["points_en_contact"]))
+    if res.get("confiance") is not None:
+        kv.append(("Confiance Jev", res["confiance"]))
+    parts.append("<h3>Mesures</h3><dl class='kv'>")
+    parts += [f"<dt>{e(k)}</dt><dd>{e(str(v))}</dd>" for k, v in kv]
+    parts.append("</dl>")
+
+    # Alertes
+    parts.append("<h3>Alertes automatiques</h3>")
+    if m["alertes_automatiques"]:
+        parts.append("<ul class='alerts'>")
+        parts += [f"<li>{e(a)}</li>" for a in m["alertes_automatiques"]]
+        parts.append("</ul>")
+    else:
+        parts.append("<p>Aucune.</p>")
+
+    # Avis Jev
+    comments = _jev_comments(res)
+    if comments:
+        parts.append("<h3>Avis Jev</h3>")
+        parts += [
+            f"<p><b>{e(k)} :</b> {e(v)}</p>" for k, v in comments
+        ]
+
+    # Images
+    if res["images"]:
+        parts.append("<h3>Vues</h3><div class='gallery'>")
+        for name in VIEW_DESCRIPTIONS:
+            if name not in res["images"]:
+                continue
+            src = e(os.path.relpath(res["images"][name], report_dir)
+                    .replace(os.sep, "/"))
+            parts.append(
+                f"<figure><a href='{src}' target='_blank'>"
+                f"<img src='{src}' loading='lazy' alt='{e(name)}'></a>"
+                f"<figcaption>{e(VIEW_DESCRIPTIONS[name])}</figcaption>"
+                "</figure>"
+            )
+        parts.append("</div>")
+
+    parts.append("<details><summary>Mesures brutes (JSON)</summary><pre>"
+                 + e(json.dumps(m, indent=2, ensure_ascii=False))
+                 + "</pre></details>")
+    if res.get("jev"):
+        parts.append("<details><summary>Réponse Jev brute</summary><pre>"
+                     + e(json.dumps(res["jev"], indent=2, ensure_ascii=False))
+                     + "</pre></details>")
+
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def write_html_report(results: list, report_dir: str, source: str) -> str:
+    os.makedirs(report_dir, exist_ok=True)
+    e = html.escape
+    now = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    counts = {}
+    for r in results:
+        counts[r["decision"]] = counts.get(r["decision"], 0) + 1
+
+    counters = [
+        f"<div class='counter'><b>{len(results)}</b><span>cas analysés</span>"
+        "</div>"
+    ] + [
+        f"<div class='counter'><b>{counts[d]}</b>{_badge(d)}</div>"
+        for d in DECISION_STYLES if d in counts
+    ]
+
+    rows = []
+    for r in results:
+        m = r.get("metrics") or {}
+        alerts = m.get("alertes_automatiques")
+        rows.append(
+            "<tr>"
+            f"<td><a href='#p-{_safe_name(r['patient'])}'>"
+            f"{e(r['patient'])}</a></td>"
+            f"<td>{e(m.get('arcade_de_travail', '-'))}</td>"
+            f"<td>{_badge(r['decision'])}</td>"
+            f"<td class='num'>"
+            f"{'-' if r.get('confiance') is None else r['confiance']}</td>"
+            f"<td class='num'>{'-' if alerts is None else len(alerts)}</td>"
+            f"<td class='motif'>{e(r.get('motif') or '')}</td>"
+            "</tr>"
         )
 
-    print("\n3. Classification par Jev...")
-    result = classify_with_jev(metrics, images, api_key)
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+    doc = f"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrôle des empreintes</title>
+<style>{REPORT_CSS}</style>
+</head>
+<body>
+<main>
+<h1>Contrôle qualité des empreintes implantaires</h1>
+<p class="sub">Source : {e(source)} · généré le {now}</p>
+<div class="counters">{''.join(counters)}</div>
+<section class="card">
+<h2>Synthèse</h2>
+<div class="table-wrap"><table>
+<tr><th>Patient</th><th>Arcade</th><th>Décision</th><th>Confiance</th>
+<th>Alertes</th><th>Motif</th></tr>
+{''.join(rows)}
+</table></div>
+</section>
+{''.join(_patient_section(r, report_dir) for r in results)}
+</main>
+</body>
+</html>
+"""
+    path = os.path.join(report_dir, "rapport.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(doc)
+    return path
 
-    decision, reason = final_decision(
-        result, analysis["alertes"], args.seuil_confiance,
-    )
-    print(f"\nDÉCISION FINALE : {decision}  ({reason})")
+
+# ============================================================
+# PROGRAMME PRINCIPAL
+# ============================================================
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--lot", nargs="?", const="./cas_patient",
+                   help="dossier dont chaque sous-dossier est un cas patient "
+                   "(défaut : ./cas_patient)")
+    p.add_argument("--dossier", help="dossier contenant les STL d'un seul "
+                   "cas (détection automatique des rôles d'après les noms)")
+    p.add_argument("--travail", help="STL de l'arcade de travail")
+    p.add_argument("--scanbody", help="STL du scan scanbody")
+    p.add_argument("--antagoniste", help="STL de l'arcade antagoniste")
+    p.add_argument("--arcade", choices=["maxillaire", "mandibule"],
+                   help="arcade de travail (sinon déduite des noms)")
+    p.add_argument("--roi", help="impose le centre des agrandissements "
+                   "'x,y,z' en mm (sinon : scanbody détecté ; pas en mode lot)")
+    p.add_argument("--sortie", default="./renders_test",
+                   help="dossier des images et du rapport "
+                   "(défaut : ./renders_test)")
+    p.add_argument("--seuil-confiance", type=float, default=0.5)
+    p.add_argument("--sans-jev", action="store_true",
+                   help="analyse et rendus uniquement, sans appel à Jev")
+    return p.parse_args()
+
+
+def _files_from_args(args) -> dict:
+    name = os.path.basename(args.travail).lower()
+    return {
+        "travail": args.travail,
+        "scanbody": args.scanbody,
+        "antagoniste": args.antagoniste,
+        "arcade": (
+            "mandibule" if any(k in name for k in ("lower", "mandib"))
+            else "maxillaire" if any(k in name for k in ("upper", "maxil"))
+            else None
+        ),
+    }
+
+
+def main():
+    args = parse_args()
+
+    roi = None
+    if args.roi:
+        if args.lot:
+            raise SystemExit("--roi n'est pas utilisable avec --lot.")
+        roi = [float(x) for x in args.roi.replace(";", ",").split(",")]
+        if len(roi) != 3:
+            raise SystemExit("--roi doit être de la forme 'x,y,z'.")
+
+    api_key = None
+    if not args.sans_jev:
+        api_key = os.getenv("TYPESAFE_API_KEY")
+        if not api_key:
+            raise SystemExit(
+                "TYPESAFE_API_KEY n'est pas définie (utilise --sans-jev pour "
+                "ne générer que les rendus)."
+            )
+
+    # Liste des cas : (nom du patient, dossier ou None, fichiers ou None)
+    if args.lot:
+        folders = find_patient_folders(args.lot)
+        if not folders:
+            raise SystemExit(
+                f"Aucun sous-dossier contenant des STL dans {args.lot}."
+            )
+        cases = [(name, path, None) for name, path in folders]
+        source = args.lot
+    elif args.dossier:
+        name = os.path.basename(os.path.normpath(args.dossier))
+        cases = [(name, args.dossier, None)]
+        source = args.dossier
+    elif args.travail:
+        name = os.path.splitext(os.path.basename(args.travail))[0]
+        cases = [(name, None, _files_from_args(args))]
+        source = args.travail
+    else:
+        raise SystemExit("Indique --lot, --dossier ou --travail.")
+
+    results = []
+    for k, (patient, folder, files) in enumerate(cases, 1):
+        print("\n" + "=" * 60)
+        print(f"[{k}/{len(cases)}] {patient}")
+        print("=" * 60)
+
+        out_dir = (
+            os.path.join(args.sortie, _safe_name(patient))
+            if len(cases) > 1 or args.lot else args.sortie
+        )
+        try:
+            if files is None:
+                files = detect_files(folder)
+            if args.arcade:
+                files["arcade"] = args.arcade
+            results.append(process_case(
+                patient, files, out_dir, roi, api_key, args.seuil_confiance,
+            ))
+        except Exception as exc:  # un cas en échec ne bloque pas le lot
+            print(f"ERREUR : {exc}")
+            results.append({
+                "patient": patient,
+                "statut": "erreur",
+                "erreur": f"{type(exc).__name__} : {exc}",
+                "decision": "ERREUR",
+                "motif": "analyse impossible",
+            })
+
+    report = write_html_report(results, args.sortie, source)
+
+    print("\n" + "=" * 60)
+    print("RÉCAPITULATIF")
+    print("=" * 60)
+    for r in results:
+        print(f"  {r['patient']:30s} {r['decision']:20s} {r['motif']}")
+    print(f"\nRapport HTML : {report}")
 
 
 if __name__ == "__main__":
