@@ -1,3 +1,4 @@
 /renders_test
 /cas_patient
-.venv
+/.idea/.gitignore
+/venv/*
