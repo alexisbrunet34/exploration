@@ -427,18 +427,21 @@ def analyze_case(files: dict, roi_override=None) -> dict:
         roi_center = site["centre"]
         roi_radius = max(ROI_RADIUS_MIN_MM, 0.75 * site["taille_mm"])
 
-    # Alertes déterministes
-    alertes = []
+    # Alertes déterministes. Le but est de vérifier que le scan est propre :
+    # - alertes : défaut de qualité du scan -> bloquent une validation ;
+    # - informations : contexte du dossier (pas de scanbody, arcade non
+    #   identifiée...) -> transmises à Jev, sans bloquer la validation.
+    alertes, informations = [], []
     if files.get("arcade") is None:
-        alertes.append(
+        informations.append(
             "Arcade de travail inconnue (ni fichier scanbody ni scan "
             "pré-opératoire) : maxillaire pris par défaut, site implantaire "
             "non localisé."
         )
     if "scanbody" not in scans:
-        alertes.append("Aucun fichier scanbody fourni.")
+        informations.append("Aucun fichier scanbody fourni.")
         if "preop" in scans and zone_preop is None:
-            alertes.append(
+            informations.append(
                 "Aucune différence nette entre l'arcade de travail et le "
                 "scan pré-opératoire : site implantaire non localisé."
             )
@@ -484,6 +487,7 @@ def analyze_case(files: dict, roi_override=None) -> dict:
         "roi_center": roi_center,
         "roi_radius": roi_radius,
         "alertes": alertes,
+        "informations": informations,
     }
 
 
@@ -528,6 +532,7 @@ def compute_metrics(a: dict) -> dict:
         metrics["occlusion"] = a["occlusion"]
 
     metrics["alertes_automatiques"] = a["alertes"]
+    metrics["informations"] = a["informations"]
     return metrics
 
 
@@ -765,11 +770,11 @@ def _context(metrics: dict) -> str:
             )
         )
     return (
-        "Il n'y a ni scan scanbody séparé ni scan pré-opératoire : "
-        "l'arcade de travail n'a pas pu être identifiée (le maxillaire est "
-        "pris par défaut) et le site implantaire n'a pas été localisé. "
-        "Examine les vues globales des deux arcades pour repérer un "
-        "scanbody ou un site implantaire."
+        "Il n'y a ni scan scanbody séparé ni scan pré-opératoire : aucun "
+        "site implantaire n'a été localisé et le maxillaire est pris comme "
+        "arcade de travail par défaut. C'est une situation normale : "
+        "l'absence de scanbody n'est PAS un défaut. Évalue la propreté des "
+        "deux arcades et de l'occlusion sur les vues globales."
     )
 
 
@@ -783,8 +788,8 @@ def build_state(metrics: dict, image_names: list) -> str:
     )
 
     return (
-        "Contrôle qualité d'une empreinte numérique pour une prothèse "
-        "implanto-portée. L'export contient des fichiers STL séparés, "
+        "Contrôle qualité d'une empreinte numérique (scan intra-oral). "
+        "L'export contient des fichiers STL séparés, "
         "alignés dans le même repère :\n"
         f"{legend}\n\n"
 
@@ -806,54 +811,63 @@ def build_state(metrics: dict, image_names: list) -> str:
         "automatiquement. Leur absence signifie qu'aucun trou n'a été "
         "détecté.\n\n"
 
-        "Mesures géométriques et alertes automatiques :\n"
+        "Mesures géométriques, alertes automatiques (défauts de qualité) "
+        "et informations (contexte du dossier, ce ne sont pas des "
+        "défauts) :\n"
         f"{json.dumps(metrics, ensure_ascii=False)}\n"
     )
 
 
 INSTRUCTIONS = (
-    "Tu es un prothésiste dentaire senior spécialisé en implantologie "
-    "numérique et en contrôle qualité des empreintes CAO/FAO.\n\n"
+    "Tu es un prothésiste dentaire senior spécialisé en contrôle qualité "
+    "des empreintes numériques CAO/FAO.\n\n"
 
-    "OBJECTIF : décider si la prothèse implanto-portée peut être fabriquée "
-    "à partir de ces fichiers, sans nouvelle empreinte.\n\n"
+    "OBJECTIF : décider si le scan est PROPRE, c'est-à-dire exploitable au "
+    "laboratoire sans nouvelle empreinte.\n\n"
 
-    "Examine en priorité :\n"
-    "1. Le scanbody (vues scanbody_*) : géométrie complète et nette, sommet "
-    "et faces latérales capturés, méplat ou repère d'indexation visible, "
-    "pas de trou, de surface dédoublée ni de déformation.\n"
-    "2. Le site implantaire sur l'arcade de travail (vues site_*) : profil "
-    "d'émergence et gencive autour de l'implant lisibles, sans trou.\n"
-    "3. Les dents adjacentes et les zones de contact proximal.\n"
-    "4. L'occlusion (vues occlusion_*) : antagoniste présent et en contact "
-    "avec l'arcade de travail.\n"
-    "5. Les alertes automatiques fournies dans les mesures.\n\n"
+    "Examine :\n"
+    "1. Les arcades (vues occlusale_*) : dents complètes et nettes, faces "
+    "occlusales et zones de contact proximal capturées, pas de trou, de "
+    "surface dédoublée, de déformation, de bavure ni d'artefact (langue, "
+    "joue, coton, salive) sur les dents.\n"
+    "2. L'occlusion (vues occlusion_*) : antagoniste présent et en contact "
+    "avec l'arcade de travail, sans décalage aberrant.\n"
+    "3. SEULEMENT si des vues scanbody_* ou site_* sont fournies : "
+    "scanbody complet et net (sommet, faces latérales, méplat visible), "
+    "site implantaire lisible et sans trou.\n"
+    "4. Les alertes automatiques et les petits trous mesurés.\n\n"
 
     "RÈGLES :\n"
-    "- CONFORME_PRODUCTION : scanbody complet et net, site lisible, "
-    "occlusion enregistrée, aucun défaut critique visible. Les "
-    "irrégularités en périphérie des scans ne justifient pas un refus.\n"
-    "- NON_CONFORME : uniquement si un défaut VISIBLE et localisable "
-    "compromet la fabrication (scanbody incomplet, trou sur le site, "
-    "occlusion absente...).\n"
-    "- CONTROLE_HUMAIN : une zone critique ne peut pas être évaluée sur "
-    "les images fournies.\n\n"
+    "- L'absence de scanbody, de scan pré-opératoire ou de site "
+    "implantaire n'est PAS un défaut : ne pénalise jamais un dossier pour "
+    "cela. Les 'informations' des mesures sont du contexte, pas des "
+    "défauts.\n"
+    "- Les irrégularités en périphérie des scans (gencive, palais, bords "
+    "de découpe) ne justifient pas un refus.\n"
+    "- CONFORME_PRODUCTION : scans nets et complets sur les dents, "
+    "occlusion enregistrée, aucun défaut visible sur une zone utile.\n"
+    "- NON_CONFORME : un défaut VISIBLE et localisable sur une zone utile "
+    "(trou ou déformation sur une dent, scanbody incomplet, occlusion "
+    "absente ou décalée...).\n"
+    "- CONTROLE_HUMAIN : une zone utile ne peut pas être évaluée sur les "
+    "images fournies.\n\n"
 
     "Retourne une seule décision parmi les 3 choix."
 )
 
 CRITERIA = {
     "CONFORME_PRODUCTION": (
-        "Scanbody complet et net, site implantaire et occlusion "
-        "exploitables, aucun défaut critique visible."
+        "Scans propres : dents complètes et nettes, occlusion enregistrée, "
+        "scanbody net s'il y en a un, aucun défaut visible sur une zone "
+        "utile."
     ),
     "NON_CONFORME": (
-        "Un défaut critique visible et localisable empêche la fabrication "
-        "fiable sans reprise de l'empreinte."
+        "Un défaut visible et localisable sur une zone utile impose une "
+        "reprise de l'empreinte."
     ),
     "CONTROLE_HUMAIN": (
-        "Une zone critique indispensable ne peut pas être évaluée avec "
-        "certitude à partir des images fournies."
+        "Une zone utile ne peut pas être évaluée avec certitude à partir "
+        "des images fournies."
     ),
 }
 
@@ -1219,6 +1233,10 @@ def _patient_section(res: dict) -> str:
         parts.append("</ul>")
     else:
         parts.append("<p>Aucune.</p>")
+    if m.get("informations"):
+        parts.append("<h3>Informations</h3><ul>")
+        parts += [f"<li>{e(i)}</li>" for i in m["informations"]]
+        parts.append("</ul>")
 
     # Avis Jev
     comments = _jev_comments(res)
