@@ -29,11 +29,11 @@ def config(tmp_path):
 
 @pytest.fixture
 def client(config):
-    Comptes(config.chemin_comptes).definir("prothesiste", MDP)
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
     return TestClient(create_app(config))
 
 
-def _connecter(client, nom="prothesiste", mdp=MDP):
+def _connecter(client, nom="ludo", mdp=MDP):
     return client.post("/connexion", data={"nom": nom, "mdp": mdp},
                        follow_redirects=False)
 
@@ -49,7 +49,7 @@ def test_empreinte():
 
 
 def test_fichier_comptes_sans_mot_de_passe(config):
-    Comptes(config.chemin_comptes).definir("prothesiste", MDP)
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
     texte = open(config.chemin_comptes).read()
     assert MDP not in texte
     assert oct(os.stat(config.chemin_comptes).st_mode)[-3:] == "600"
@@ -58,7 +58,7 @@ def test_fichier_comptes_sans_mot_de_passe(config):
 def test_regles_comptes(config):
     comptes = Comptes(config.chemin_comptes)
     with pytest.raises(ValueError):
-        comptes.definir("prothesiste", "court")
+        comptes.definir("ludo", "court")
     with pytest.raises(ValueError):
         comptes.definir("Nom Invalide", MDP)
 
@@ -85,7 +85,7 @@ def test_connexion_et_acces(client):
     assert r.status_code == 303
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
-    assert client.get("/api/moi").json() == {"compte": "prothesiste"}
+    assert client.get("/api/moi").json() == {"compte": "ludo"}
     assert client.get("/api/lot").json()["cas"][0]["id"] == "cas_a"
     assert client.get("/lot/cas/cas_a/vues/occlusale_travail.jpg").content == b"jpg"
     assert "cas_a" in client.get("/").text
@@ -93,7 +93,7 @@ def test_connexion_et_acces(client):
 
 def test_cookie_secure_par_defaut(config):
     config.cookie_secure = True
-    Comptes(config.chemin_comptes).definir("prothesiste", MDP)
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
     r = _connecter(TestClient(create_app(config)))
     assert "secure" in r.headers["set-cookie"].lower()
 
@@ -124,23 +124,23 @@ def test_blocage_par_compte(client):
 
 def test_blocage_par_ip(config):
     config.entete_ip = "CF-Connecting-IP"
-    Comptes(config.chemin_comptes).definir("prothesiste", MDP)
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
     client = TestClient(create_app(config))
     for k in range(ECHECS_MAX_IP):
         client.post("/connexion", data={"nom": f"robot{k}", "mdp": "x" * 12},
                     headers={"CF-Connecting-IP": "203.0.113.9"})
-    bloque = client.post("/connexion", data={"nom": "prothesiste", "mdp": MDP},
+    bloque = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
                          headers={"CF-Connecting-IP": "203.0.113.9"},
                          follow_redirects=False)
     assert bloque.status_code == 429
-    ailleurs = client.post("/connexion", data={"nom": "prothesiste", "mdp": MDP},
+    ailleurs = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
                            headers={"CF-Connecting-IP": "198.51.100.7"},
                            follow_redirects=False)
     assert ailleurs.status_code == 303
 
 
 def test_redirection_interne_seulement(client):
-    r = client.post("/connexion", data={"nom": "prothesiste", "mdp": MDP,
+    r = client.post("/connexion", data={"nom": "ludo", "mdp": MDP,
                                         "suite": "//exemple.com"},
                     follow_redirects=False)
     assert r.headers["location"] == "/"
@@ -164,7 +164,7 @@ def test_commande_change_mot_de_passe(client, config, monkeypatch):
     _connecter(client)
     nouveau = iter(["nouveau-mot-de-passe"] * 2)
     monkeypatch.setattr(cli.getpass, "getpass", lambda _: next(nouveau))
-    cli.main(["compte", "prothesiste"])
+    cli.main(["compte", "ludo"])
     # L'ancienne session est fermée, le nouveau mot de passe fonctionne
     assert client.get("/api/moi").status_code == 401
     assert _connecter(client, mdp=MDP).status_code == 401
@@ -179,3 +179,14 @@ def test_commande_generer_et_supprimer(client, config, monkeypatch, capsys):
     cli.main(["compte", "alexis", "--supprimer"])
     assert client.get("/api/moi").status_code == 401
     assert _connecter(client, "alexis", phrase).status_code == 401
+
+
+def test_identifiant_sans_majuscules(client, config, monkeypatch):
+    _env(monkeypatch, config)
+    mdp = iter(["mot-de-passe-de-test"] * 2)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: next(mdp))
+    cli.main(["compte", "Ludo"])  # enregistré en minuscules
+    assert "ludo" in Comptes(config.chemin_comptes).lire()
+    r = _connecter(client, nom="Ludo", mdp="mot-de-passe-de-test")
+    assert r.status_code == 303
+    assert client.get("/api/moi").json() == {"compte": "ludo"}

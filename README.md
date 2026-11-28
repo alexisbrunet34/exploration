@@ -162,16 +162,18 @@ Depuis le dossier du projet, crée les dossiers des données et du lot :
 mkdir -p donnees export/site
 ```
 
-Crée un compte. Le mot de passe est demandé deux fois, sans s'afficher :
+Crée un compte. Le mot de passe est demandé deux fois, sans s'afficher.
+L'identifiant ne tient pas compte des majuscules : le compte `ludo` accepte
+aussi `Ludo` à la connexion.
 
 ```bash
-docker compose run --rm serveur compte prothesiste
+docker compose run --rm serveur compte ludo
 ```
 
 Ou génère une phrase de passe facile à dicter, affichée une seule fois :
 
 ```bash
-docker compose run --rm serveur compte prothesiste --generer
+docker compose run --rm serveur compte ludo --generer
 ```
 
 Lance le serveur. Il redémarre tout seul avec le Pi :
