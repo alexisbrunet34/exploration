@@ -1,10 +1,10 @@
 """
-Base SQLite du serveur (DONNEES/validation.db) : sessions de connexion et
-tentatives de connexion échouées. Les réponses du prothésiste y seront
-ajoutées avec la page de validation.
+Base SQLite du serveur (DONNEES/validation.db) : sessions de connexion,
+tentatives de connexion échouées et réponses de validation.
 """
 
 import hashlib
+import json
 import secrets
 import sqlite3
 import time
@@ -23,6 +23,27 @@ CREATE TABLE IF NOT EXISTS echecs_connexion (
     horodatage REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS echecs_cle ON echecs_connexion (cle, horodatage);
+
+-- Une ligne par décision. Une réponse annulée reste en base (annulee_le
+-- renseigné) : on garde l'historique, seule la dernière réponse non
+-- annulée d'un compte sur un cas compte.
+CREATE TABLE IF NOT EXISTS reponses (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    compte        TEXT NOT NULL,
+    cas_id        TEXT NOT NULL,
+    lot_date      TEXT,
+    decision      TEXT NOT NULL,
+    motifs        TEXT NOT NULL DEFAULT '[]',
+    commentaire   TEXT NOT NULL DEFAULT '',
+    duree_ms      INTEGER,
+    vues_vues     TEXT NOT NULL DEFAULT '[]',
+    zooms         INTEGER NOT NULL DEFAULT 0,
+    geste         TEXT,
+    cree_le       REAL NOT NULL,
+    modifiee_le   REAL,
+    annulee_le    REAL
+);
+CREATE INDEX IF NOT EXISTS reponses_compte ON reponses (compte, cas_id);
 """
 
 
@@ -103,3 +124,60 @@ class Base:
     def effacer_echecs(self, cle: str):
         with self._connexion() as c:
             c.execute("DELETE FROM echecs_connexion WHERE cle = ?", (cle,))
+
+    # --- réponses de validation ---------------------------------------------
+
+    def ajouter_reponse(self, compte: str, cas_id: str, lot_date, decision: str,
+                        duree_ms, vues_vues: list, zooms: int, geste) -> int:
+        with self._connexion() as c:
+            # Une nouvelle réponse remplace la précédente sur le même cas
+            c.execute(
+                "UPDATE reponses SET annulee_le = ? WHERE compte = ? "
+                "AND cas_id = ? AND annulee_le IS NULL",
+                (time.time(), compte, cas_id),
+            )
+            cur = c.execute(
+                "INSERT INTO reponses (compte, cas_id, lot_date, decision, "
+                "duree_ms, vues_vues, zooms, geste, cree_le) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (compte, cas_id, lot_date, decision, duree_ms,
+                 json.dumps(vues_vues), zooms, geste, time.time()),
+            )
+        return cur.lastrowid
+
+    def completer_reponse(self, compte: str, rid: int, motifs: list,
+                          commentaire: str) -> bool:
+        with self._connexion() as c:
+            cur = c.execute(
+                "UPDATE reponses SET motifs = ?, commentaire = ?, "
+                "modifiee_le = ? WHERE id = ? AND compte = ? "
+                "AND annulee_le IS NULL",
+                (json.dumps(motifs, ensure_ascii=False), commentaire,
+                 time.time(), rid, compte),
+            )
+        return cur.rowcount == 1
+
+    def annuler_reponse(self, compte: str, rid: int) -> bool:
+        with self._connexion() as c:
+            cur = c.execute(
+                "UPDATE reponses SET annulee_le = ? WHERE id = ? "
+                "AND compte = ? AND annulee_le IS NULL",
+                (time.time(), rid, compte),
+            )
+        return cur.rowcount == 1
+
+    def reponses_valides(self, compte: str) -> list:
+        with self._connexion() as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute(
+                "SELECT * FROM reponses WHERE compte = ? "
+                "AND annulee_le IS NULL ORDER BY cree_le",
+                (compte,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["motifs"] = json.loads(d["motifs"])
+            d["vues_vues"] = json.loads(d["vues_vues"])
+            out.append(d)
+        return out

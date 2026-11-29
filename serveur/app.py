@@ -14,9 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
+from typing import Literal
+
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                PlainTextResponse, RedirectResponse, Response)
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from .base import Base
 from .comptes import Comptes
@@ -31,6 +35,48 @@ FENETRE_IP_S = 60 * 60           # ... sur une heure
 
 # Adresses accessibles sans connexion
 PUBLIQUES = {"/connexion", "/sante"}
+
+STATIC = Path(__file__).resolve().parent / "static"
+
+# Décisions possibles et motifs proposés après chacune. Les identifiants
+# sont enregistrés en base ; les libellés ne servent qu'à l'affichage.
+DECISIONS = {
+    "conforme": "Conforme",
+    "non_conforme": "Non conforme",
+    "impossible": "Impossible à juger",
+}
+MOTIFS = {
+    "conforme": [],
+    "non_conforme": [
+        ("trou_dent", "Trou sur une dent"),
+        ("scanbody", "Scanbody incomplet ou flou"),
+        ("occlusion", "Occlusion absente ou décalée"),
+        ("deformation", "Déformation ou surface dédoublée"),
+        ("artefact", "Artefact (langue, joue, salive…)"),
+        ("zone_manquante", "Zone utile non scannée"),
+        ("autre", "Autre"),
+    ],
+    "impossible": [
+        ("vues_insuffisantes", "Vues insuffisantes"),
+        ("besoin_3d", "Besoin de voir en 3D"),
+        ("besoin_ordinateur", "Besoin d'un écran d'ordinateur"),
+        ("autre", "Autre"),
+    ],
+}
+
+
+class NouvelleReponse(BaseModel):
+    cas_id: str = Field(max_length=200)
+    decision: Literal["conforme", "non_conforme", "impossible"]
+    duree_ms: int | None = Field(default=None, ge=0, le=86_400_000)
+    vues_vues: list[str] = Field(default_factory=list, max_length=50)
+    zooms: int = Field(default=0, ge=0, le=10_000)
+    geste: Literal["swipe", "bouton"] | None = None
+
+
+class ComplementReponse(BaseModel):
+    motifs: list[str] = Field(default_factory=list, max_length=20)
+    commentaire: str = Field(default="", max_length=2000)
 
 
 @dataclass
@@ -128,32 +174,6 @@ def page_connexion(erreur: str = "", nom: str = "", suite: str = "/",
 </div>""", status)
 
 
-def page_accueil(compte: str, lot: dict | None):
-    if lot is None:
-        contenu = "<p>Aucun lot de cas n'est disponible pour le moment.</p>"
-    else:
-        items = "".join(
-            f"<li>{html.escape(c['id'])} "
-            f"<span class='muted'>({len(c.get('vues', []))} vues, "
-            f"{len(c.get('modeles', []))} fichiers 3D)</span></li>"
-            for c in lot.get("cas", [])
-        )
-        contenu = (f"<p>{len(lot.get('cas', []))} cas à valider.</p>"
-                   f"<ul>{items}</ul>")
-    return _page("Validation des scans", f"""
-<header>
-  <span class="muted">Connecté : {html.escape(compte)}</span>
-  <form method="post" action="/deconnexion">
-    <button class="lien" type="submit">Se déconnecter</button>
-  </form>
-</header>
-<div class="card">
-  <h1>Validation des scans</h1>
-  {contenu}
-  <p class="muted">La page de validation arrive bientôt.</p>
-</div>""")
-
-
 # ============================================================
 # APPLICATION
 # ============================================================
@@ -198,6 +218,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                 )
             return PlainTextResponse("Connexion requise", status_code=401)
 
+        # Écritures de l'API : JSON uniquement. Avec le cookie SameSite=Lax,
+        # un autre site ne peut pas envoyer de réponse à la place de
+        # l'utilisateur.
+        if (request.method in ("POST", "PATCH", "PUT")
+                and request.url.path.startswith("/api/")
+                and not request.headers.get("content-type", "")
+                .startswith("application/json")):
+            return PlainTextResponse("JSON attendu", status_code=415)
+
         response = await call_next(request)
         h = response.headers
         h["X-Content-Type-Options"] = "nosniff"
@@ -207,7 +236,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         )
-        if compte is not None or request.url.path == "/connexion":
+        if request.url.path.startswith("/static/"):
+            # Revalidé à chaque chargement : une mise à jour est vue aussitôt
+            h["Cache-Control"] = "no-cache"
+        elif compte is not None or request.url.path == "/connexion":
             h.setdefault("Cache-Control", "no-store")
         return response
 
@@ -270,9 +302,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         except (FileNotFoundError, json.JSONDecodeError):
             return None
 
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
     @app.get("/")
-    def accueil(request: Request):
-        return page_accueil(request.state.compte, lire_lot())
+    def accueil():
+        return FileResponse(STATIC / "index.html", media_type="text/html")
 
     @app.get("/api/moi")
     def moi(request: Request):
@@ -284,6 +318,52 @@ def create_app(config: Config | None = None) -> FastAPI:
         if lot is None:
             return JSONResponse({"erreur": "aucun lot"}, status_code=404)
         return lot
+
+    @app.get("/api/validation")
+    def etat_validation(request: Request):
+        """Tout ce dont la page a besoin : cas, réponses déjà données, motifs."""
+        lot = lire_lot()
+        reponses = {
+            r["cas_id"]: {"id": r["id"], "decision": r["decision"]}
+            for r in base.reponses_valides(request.state.compte)
+        }
+        return {
+            "compte": request.state.compte,
+            "lot": lot,
+            "reponses": reponses,
+            "decisions": DECISIONS,
+            "motifs": {d: [{"id": i, "libelle": l} for i, l in m]
+                       for d, m in MOTIFS.items()},
+        }
+
+    @app.post("/api/reponses")
+    def nouvelle_reponse(request: Request, r: NouvelleReponse):
+        lot = lire_lot()
+        if lot is None or r.cas_id not in {c["id"] for c in lot.get("cas", [])}:
+            return JSONResponse({"erreur": "cas inconnu"}, status_code=404)
+        rid = base.ajouter_reponse(
+            request.state.compte, r.cas_id, lot.get("date"), r.decision,
+            r.duree_ms, r.vues_vues, r.zooms, r.geste,
+        )
+        return {"id": rid}
+
+    @app.patch("/api/reponses/{rid}")
+    def completer_reponse(request: Request, rid: int, c: ComplementReponse):
+        connus = {i for m in MOTIFS.values() for i, _ in m}
+        if not set(c.motifs) <= connus:
+            return JSONResponse({"erreur": "motif inconnu"}, status_code=422)
+        if not base.completer_reponse(request.state.compte, rid, c.motifs,
+                                      c.commentaire.strip()):
+            return JSONResponse({"erreur": "réponse introuvable"},
+                                status_code=404)
+        return {"ok": True}
+
+    @app.delete("/api/reponses/{rid}")
+    def annuler_reponse(request: Request, rid: int):
+        if not base.annuler_reponse(request.state.compte, rid):
+            return JSONResponse({"erreur": "réponse introuvable"},
+                                status_code=404)
+        return {"ok": True}
 
     @app.get("/lot/{chemin:path}")
     def fichier_lot(chemin: str):

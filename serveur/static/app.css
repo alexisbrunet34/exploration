@@ -1,0 +1,226 @@
+:root {
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #1d2330;
+  --muted: #5d6677;
+  --border: #dde1e7;
+  --accent: #2f6fdb;
+  --ok: #1f9d55;
+  --ko: #d64545;
+  --warn: #d98e04;
+  --ombre: 0 6px 24px rgba(20, 30, 50, .12);
+  --rayon: 18px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171c;
+    --card: #1d2129;
+    --text: #e6e9ef;
+    --muted: #9aa3b2;
+    --border: #2e3440;
+    --accent: #6c9cf0;
+    --ok: #3fc07a;
+    --ko: #ff6b6b;
+    --warn: #f0b429;
+    --ombre: 0 6px 24px rgba(0, 0, 0, .45);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; cursor: pointer; }
+svg { width: 24px; height: 24px; fill: none; stroke: currentColor;
+  stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* --- Barre du haut ------------------------------------------------------ */
+.barre {
+  display: flex; align-items: center; gap: 8px;
+  padding: max(10px, env(safe-area-inset-top)) 12px 8px 16px;
+}
+.barre form { margin: 0; }
+.progression { flex: 1; min-width: 0; }
+.compteur { font-size: .9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.jauge { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
+#jauge-remplie { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.icone {
+  width: 40px; height: 40px; flex: none; display: grid; place-items: center;
+  border: 0; border-radius: 50%; background: transparent; color: var(--muted);
+  font-size: 1.1rem; font-weight: 600;
+}
+.icone svg { width: 22px; height: 22px; }
+
+/* --- Carte -------------------------------------------------------------- */
+.scene { position: relative; flex: 1; min-height: 0; padding: 4px 12px 0; }
+.carte {
+  position: absolute; inset: 4px 12px 0;
+  display: flex; flex-direction: column;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--rayon); box-shadow: var(--ombre);
+  overflow: hidden;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  will-change: transform;
+}
+.carte.fantome { transform: scale(.95) translateY(10px); opacity: .6; box-shadow: none; }
+.carte.retour { transition: transform .25s ease-out; }
+.carte.sortie { transition: transform .28s ease-in, opacity .28s ease-in; }
+.carte.entree { animation: entree .25s ease-out; }
+@keyframes entree { from { transform: scale(.95) translateY(10px); opacity: .6; } }
+
+.image-zone { position: relative; flex: 1; min-height: 0; background: #fff; }
+.image-zone img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
+.btn-zoom {
+  position: absolute; right: 10px; bottom: 10px; width: 40px; height: 40px;
+  display: grid; place-items: center; border: 0; border-radius: 50%;
+  background: rgba(29, 35, 48, .55); color: #fff;
+}
+.btn-zoom svg { width: 20px; height: 20px; }
+
+.tampon {
+  position: absolute; top: 18px; padding: 6px 12px;
+  border: 3px solid currentColor; border-radius: 10px;
+  font-weight: 800; font-size: 1.25rem; text-transform: uppercase; letter-spacing: .04em;
+  background: rgba(255, 255, 255, .85);
+  opacity: 0; pointer-events: none;
+}
+.tampon-conforme { left: 16px; color: var(--ok); transform: rotate(-12deg); }
+.tampon-non-conforme { right: 16px; color: var(--ko); transform: rotate(12deg); }
+.tampon-impossible { left: 50%; top: auto; bottom: 24px; color: var(--warn); transform: translateX(-50%); white-space: nowrap; }
+
+.legende { padding: 10px 14px 4px; font-size: .9rem; color: var(--muted);
+  display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.legende strong { color: var(--text); flex: none; }
+.legende span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.vignettes {
+  display: flex; gap: 8px; padding: 6px 12px 12px;
+  overflow-x: auto; scrollbar-width: none; touch-action: pan-x;
+}
+.vignettes::-webkit-scrollbar { display: none; }
+.vignette {
+  flex: none; width: 56px; height: 56px; padding: 0;
+  border: 2px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff;
+}
+.vignette img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.vignette[aria-selected="true"] { border-color: var(--accent); }
+
+/* --- Boutons de décision ------------------------------------------------- */
+.actions {
+  display: flex; justify-content: center; gap: 14px;
+  padding: 14px 12px max(14px, env(safe-area-inset-bottom));
+}
+.action {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  min-width: 92px; padding: 0; border: 0; background: none;
+  font-size: .8rem; color: var(--muted);
+}
+.action svg {
+  width: 58px; height: 58px; padding: 15px; border-radius: 50%;
+  background: var(--card); box-shadow: var(--ombre); stroke-width: 2.6;
+}
+.action.impossible svg { width: 48px; height: 48px; padding: 12px; margin-top: 5px; }
+.action.conforme svg { color: var(--ok); }
+.action.non-conforme svg { color: var(--ko); }
+.action.impossible svg { color: var(--warn); }
+.action:active svg { transform: scale(.92); }
+.action:disabled { opacity: .4; }
+
+/* --- Message (fin, lot vide, erreur) ------------------------------------- */
+.message {
+  position: absolute; inset: 4px 12px 0; display: flex; flex-direction: column;
+  justify-content: center; align-items: center; text-align: center; padding: 24px;
+}
+.message h1 { font-size: 1.4rem; margin: 0 0 8px; }
+.message p { color: var(--muted); margin: 4px 0; }
+.bilan { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 18px 0; width: 100%; max-width: 360px; }
+.bilan div { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 6px; font-size: .85rem; }
+.bilan b { display: block; font-size: 1.4rem; }
+.bilan .conforme b { color: var(--ok); }
+.bilan .non-conforme b { color: var(--ko); }
+.bilan .impossible b { color: var(--warn); }
+
+/* --- Feuille des motifs -------------------------------------------------- */
+.feuille-fond { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 10; }
+.feuille {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 11;
+  max-height: 85dvh; overflow-y: auto;
+  padding: 8px 18px max(18px, env(safe-area-inset-bottom));
+  background: var(--card); border-radius: 20px 20px 0 0; box-shadow: var(--ombre);
+  animation: monte .22s ease-out;
+}
+@keyframes monte { from { transform: translateY(100%); } }
+.poignee { width: 40px; height: 5px; border-radius: 3px; background: var(--border); margin: 4px auto 10px; }
+.feuille h2 { font-size: 1.15rem; margin: 0; }
+.discret { color: var(--muted); font-size: .9rem; margin: 4px 0 10px; display: block; }
+.motifs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.motif {
+  padding: 9px 13px; border-radius: 999px; border: 1.5px solid var(--border);
+  background: var(--bg); font-size: .92rem;
+}
+.motif[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }
+textarea {
+  width: 100%; font: inherit; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text); resize: vertical;
+}
+.feuille-boutons { display: flex; gap: 10px; margin-top: 14px; }
+.principal, .secondaire { flex: 1; padding: 13px; border-radius: 12px; font-weight: 600; }
+.principal { border: 0; background: var(--accent); color: #fff; }
+.secondaire { border: 1px solid var(--border); background: transparent; }
+.lien { border: 0; background: none; color: var(--accent); padding: 8px 4px; font-weight: 600; }
+.feuille > .lien { display: block; margin: 10px auto 0; color: var(--muted); font-weight: 500; font-size: .9rem; }
+
+/* --- Toast --------------------------------------------------------------- */
+.toast {
+  position: fixed; left: 12px; right: 12px; z-index: 9;
+  top: calc(58px + env(safe-area-inset-top));
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 8px 8px 16px; border-radius: 14px;
+  background: #1d2330; color: #fff; box-shadow: var(--ombre);
+  animation: monte-toast .2s ease-out;
+}
+@keyframes monte-toast { from { transform: translateY(-20px); opacity: 0; } }
+.toast span { flex: 1; font-size: .92rem; }
+.toast .lien { color: #8fb4ff; }
+.toast.erreur { background: #8f2424; }
+
+/* --- Vue agrandie -------------------------------------------------------- */
+.zoom { position: fixed; inset: 0; z-index: 20; background: #000; overflow: hidden; touch-action: none; }
+.zoom img { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; }
+.zoom-barre {
+  position: absolute; left: 0; right: 0; top: 0;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: max(8px, env(safe-area-inset-top)) 8px 8px 16px;
+  background: linear-gradient(rgba(0,0,0,.6), transparent); color: #fff; font-size: .9rem;
+}
+.icone.clair { color: #fff; }
+
+/* --- Aide ---------------------------------------------------------------- */
+.aide { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center;
+  padding: 16px; background: rgba(0, 0, 0, .45); }
+.aide-carte { max-width: 380px; background: var(--card); border-radius: var(--rayon); padding: 22px; box-shadow: var(--ombre); }
+.aide-carte h2 { margin: 0 0 12px; font-size: 1.2rem; }
+.aide-carte ul { list-style: none; padding: 0; margin: 0 0 12px; }
+.aide-carte li { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
+.aide-carte p { color: var(--muted); font-size: .92rem; }
+.aide-carte .principal { width: 100%; margin-top: 8px; }
+.fleche { width: 34px; height: 34px; flex: none; display: grid; place-items: center;
+  border-radius: 50%; font-weight: 800; color: #fff; }
+.fleche.conforme { background: var(--ok); }
+.fleche.non-conforme { background: var(--ko); }
+.fleche.impossible { background: var(--warn); }
+
+@media (prefers-reduced-motion: reduce) {
+  .carte.retour, .carte.sortie, .carte.entree, .feuille, .toast { transition: none; animation: none; }
+}

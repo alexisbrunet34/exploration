@@ -88,7 +88,7 @@ def test_connexion_et_acces(client):
     assert client.get("/api/moi").json() == {"compte": "ludo"}
     assert client.get("/api/lot").json()["cas"][0]["id"] == "cas_a"
     assert client.get("/lot/cas/cas_a/vues/occlusale_travail.jpg").content == b"jpg"
-    assert "cas_a" in client.get("/").text
+    assert "/static/app.js" in client.get("/").text
 
 
 def test_cookie_secure_par_defaut(config):
@@ -190,3 +190,79 @@ def test_identifiant_sans_majuscules(client, config, monkeypatch):
     r = _connecter(client, nom="Ludo", mdp="mot-de-passe-de-test")
     assert r.status_code == 303
     assert client.get("/api/moi").json() == {"compte": "ludo"}
+
+
+# --- validation -----------------------------------------------------------
+
+def _repondre(client, cas_id="cas_a", decision="non_conforme", **kw):
+    return client.post("/api/reponses", json={
+        "cas_id": cas_id, "decision": decision, "duree_ms": 4200,
+        "vues_vues": ["occlusale_travail"], "zooms": 1, "geste": "swipe"} | kw)
+
+
+def test_page_validation(client):
+    _connecter(client)
+    r = client.get("/")
+    assert r.status_code == 200 and "/static/app.js" in r.text
+    assert client.get("/static/app.js").status_code == 200
+    etat = client.get("/api/validation").json()
+    assert etat["compte"] == "ludo" and etat["reponses"] == {}
+    assert etat["lot"]["cas"][0]["id"] == "cas_a"
+    assert {m["id"] for m in etat["motifs"]["non_conforme"]} >= {"trou_dent", "autre"}
+
+
+def test_static_protege(client):
+    assert client.get("/static/app.js").status_code == 401
+
+
+def test_cycle_reponse(client, config):
+    _connecter(client)
+    r = _repondre(client)
+    assert r.status_code == 200
+    rid = r.json()["id"]
+    assert client.get("/api/validation").json()["reponses"] == {
+        "cas_a": {"id": rid, "decision": "non_conforme"}}
+
+    assert client.patch(f"/api/reponses/{rid}", json={
+        "motifs": ["trou_dent"], "commentaire": " trou en 26 "}).status_code == 200
+    rep = client.app.state.base.reponses_valides("ludo")[0]
+    assert rep["motifs"] == ["trou_dent"] and rep["commentaire"] == "trou en 26"
+    assert rep["duree_ms"] == 4200 and rep["vues_vues"] == ["occlusale_travail"]
+
+    assert client.delete(f"/api/reponses/{rid}").status_code == 200
+    assert client.get("/api/validation").json()["reponses"] == {}
+    # Annuler deux fois ne fait rien
+    assert client.delete(f"/api/reponses/{rid}").status_code == 404
+
+
+def test_nouvelle_reponse_remplace_ancienne(client):
+    _connecter(client)
+    _repondre(client, decision="conforme")
+    rid = _repondre(client, decision="impossible").json()["id"]
+    valides = client.app.state.base.reponses_valides("ludo")
+    assert [(r["id"], r["decision"]) for r in valides] == [(rid, "impossible")]
+
+
+def test_reponses_invalides(client):
+    _connecter(client)
+    assert _repondre(client, cas_id="inconnu").status_code == 404
+    assert _repondre(client, decision="peut_etre").status_code == 422
+    rid = _repondre(client).json()["id"]
+    assert client.patch(f"/api/reponses/{rid}",
+                        json={"motifs": ["invente"]}).status_code == 422
+    # Écriture sans JSON refusée (protection contre les formulaires externes)
+    r = client.post("/api/reponses", data={"cas_id": "cas_a"})
+    assert r.status_code == 415
+
+
+def test_reponses_par_compte(client, config):
+    Comptes(config.chemin_comptes).definir("alexis", MDP)
+    _connecter(client)
+    rid = _repondre(client).json()["id"]
+    client.post("/deconnexion")
+    _connecter(client, nom="alexis")
+    assert client.get("/api/validation").json()["reponses"] == {}
+    # Impossible de modifier ou d'annuler la réponse d'un autre compte
+    assert client.delete(f"/api/reponses/{rid}").status_code == 404
+    assert client.patch(f"/api/reponses/{rid}",
+                        json={"motifs": []}).status_code == 404
