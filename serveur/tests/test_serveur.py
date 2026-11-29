@@ -1,0 +1,192 @@
+"""Tests du serveur de validation : comptes, connexion, protection."""
+
+import json
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from serveur import __main__ as cli
+from serveur.app import (COOKIE, ECHECS_MAX_COMPTE, ECHECS_MAX_IP, Config,
+                         create_app)
+from serveur.comptes import Comptes, generer_phrase, hacher, verifier
+
+MDP = "tortue-violette-escalier"
+
+
+@pytest.fixture
+def config(tmp_path):
+    lot = tmp_path / "lot"
+    (lot / "cas" / "cas_a" / "vues").mkdir(parents=True)
+    (lot / "cas" / "cas_a" / "vues" / "occlusale_travail.jpg").write_bytes(b"jpg")
+    (lot / "lot.json").write_text(json.dumps({"version": 1, "cas": [
+        {"id": "cas_a", "vues": [{"fichier": "vues/occlusale_travail.jpg"}],
+         "modeles": []}]}))
+    (tmp_path / "secret.txt").write_text("hors du lot")
+    return Config(donnees=str(tmp_path / "donnees"), lot=str(lot),
+                  cookie_secure=False)
+
+
+@pytest.fixture
+def client(config):
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
+    return TestClient(create_app(config))
+
+
+def _connecter(client, nom="ludo", mdp=MDP):
+    return client.post("/connexion", data={"nom": nom, "mdp": mdp},
+                       follow_redirects=False)
+
+
+# --- comptes --------------------------------------------------------------
+
+def test_empreinte():
+    h = hacher(MDP)
+    assert MDP not in h and verifier(MDP, h)
+    assert not verifier("autre-mot-de-passe", h)
+    assert hacher(MDP) != h  # sel aléatoire
+    assert not verifier(MDP, "n'importe quoi")
+
+
+def test_fichier_comptes_sans_mot_de_passe(config):
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
+    texte = open(config.chemin_comptes).read()
+    assert MDP not in texte
+    assert oct(os.stat(config.chemin_comptes).st_mode)[-3:] == "600"
+
+
+def test_regles_comptes(config):
+    comptes = Comptes(config.chemin_comptes)
+    with pytest.raises(ValueError):
+        comptes.definir("ludo", "court")
+    with pytest.raises(ValueError):
+        comptes.definir("Nom Invalide", MDP)
+
+
+def test_phrase_generee():
+    phrase = generer_phrase()
+    assert len(phrase.split("-")) == 5 and phrase != generer_phrase()
+
+
+# --- connexion ------------------------------------------------------------
+
+def test_pages_protegees(client):
+    for url in ("/", "/api/lot", "/api/moi", "/lot/lot.json",
+                "/lot/cas/cas_a/vues/occlusale_travail.jpg", "/inexistant"):
+        r = client.get(url, follow_redirects=False)
+        assert r.status_code == 401, url
+    r = client.get("/", headers={"accept": "text/html"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/connexion")
+    assert client.get("/sante").text == "ok"
+
+
+def test_connexion_et_acces(client):
+    r = _connecter(client)
+    assert r.status_code == 303
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie
+    assert client.get("/api/moi").json() == {"compte": "ludo"}
+    assert client.get("/api/lot").json()["cas"][0]["id"] == "cas_a"
+    assert client.get("/lot/cas/cas_a/vues/occlusale_travail.jpg").content == b"jpg"
+    assert "cas_a" in client.get("/").text
+
+
+def test_cookie_secure_par_defaut(config):
+    config.cookie_secure = True
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
+    r = _connecter(TestClient(create_app(config)))
+    assert "secure" in r.headers["set-cookie"].lower()
+
+
+def test_mauvais_mot_de_passe(client):
+    r = _connecter(client, mdp="faux-mot-de-passe")
+    assert r.status_code == 401 and COOKIE not in r.cookies
+    r2 = _connecter(client, nom="inconnu", mdp="faux-mot-de-passe")
+    assert r2.status_code == 401
+    # Même message : on ne révèle pas quels comptes existent
+    assert "incorrect" in r.text and "incorrect" in r2.text
+
+
+def test_pas_de_sortie_du_lot(client):
+    _connecter(client)
+    for url in ("/lot/../secret.txt", "/lot/..%2Fsecret.txt",
+                "/lot/%2e%2e/secret.txt", "/lot/cas/../../secret.txt"):
+        r = client.get(url)
+        assert r.status_code == 404 and "hors du lot" not in r.text, url
+
+
+def test_blocage_par_compte(client):
+    for _ in range(ECHECS_MAX_COMPTE):
+        _connecter(client, mdp="faux-mot-de-passe")
+    r = _connecter(client)  # bon mot de passe, mais compte bloqué
+    assert r.status_code == 429 and "Trop de tentatives" in r.text
+
+
+def test_blocage_par_ip(config):
+    config.entete_ip = "CF-Connecting-IP"
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
+    client = TestClient(create_app(config))
+    for k in range(ECHECS_MAX_IP):
+        client.post("/connexion", data={"nom": f"robot{k}", "mdp": "x" * 12},
+                    headers={"CF-Connecting-IP": "203.0.113.9"})
+    bloque = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
+                         headers={"CF-Connecting-IP": "203.0.113.9"},
+                         follow_redirects=False)
+    assert bloque.status_code == 429
+    ailleurs = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
+                           headers={"CF-Connecting-IP": "198.51.100.7"},
+                           follow_redirects=False)
+    assert ailleurs.status_code == 303
+
+
+def test_redirection_interne_seulement(client):
+    r = client.post("/connexion", data={"nom": "ludo", "mdp": MDP,
+                                        "suite": "//exemple.com"},
+                    follow_redirects=False)
+    assert r.headers["location"] == "/"
+
+
+def test_deconnexion(client):
+    _connecter(client)
+    client.post("/deconnexion")
+    assert client.get("/api/moi").status_code == 401
+
+
+# --- commandes ------------------------------------------------------------
+
+def _env(monkeypatch, config):
+    monkeypatch.setenv("VALIDATION_DONNEES", config.donnees)
+    monkeypatch.setenv("VALIDATION_LOT", config.lot)
+
+
+def test_commande_change_mot_de_passe(client, config, monkeypatch):
+    _env(monkeypatch, config)
+    _connecter(client)
+    nouveau = iter(["nouveau-mot-de-passe"] * 2)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: next(nouveau))
+    cli.main(["compte", "ludo"])
+    # L'ancienne session est fermée, le nouveau mot de passe fonctionne
+    assert client.get("/api/moi").status_code == 401
+    assert _connecter(client, mdp=MDP).status_code == 401
+    assert _connecter(client, mdp="nouveau-mot-de-passe").status_code == 303
+
+
+def test_commande_generer_et_supprimer(client, config, monkeypatch, capsys):
+    _env(monkeypatch, config)
+    cli.main(["compte", "alexis", "--generer"])
+    phrase = capsys.readouterr().out.strip().splitlines()[-1].strip()
+    assert _connecter(client, "alexis", phrase).status_code == 303
+    cli.main(["compte", "alexis", "--supprimer"])
+    assert client.get("/api/moi").status_code == 401
+    assert _connecter(client, "alexis", phrase).status_code == 401
+
+
+def test_identifiant_sans_majuscules(client, config, monkeypatch):
+    _env(monkeypatch, config)
+    mdp = iter(["mot-de-passe-de-test"] * 2)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: next(mdp))
+    cli.main(["compte", "Ludo"])  # enregistré en minuscules
+    assert "ludo" in Comptes(config.chemin_comptes).lire()
+    r = _connecter(client, nom="Ludo", mdp="mot-de-passe-de-test")
+    assert r.status_code == 303
+    assert client.get("/api/moi").json() == {"compte": "ludo"}
