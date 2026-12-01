@@ -70,6 +70,8 @@ UID=1000
 GID=1000
 # Adresse du visiteur transmise par Tailscale Funnel
 VALIDATION_ENTETE_IP=X-Forwarded-For
+# Comptes qui ont accès à l'administration (/admin)
+VALIDATION_ADMINS=alexis
 ```
 
 `TYPESAFE_API_KEY` n'est pas utile sur le Pi : Jev est appelé depuis ton
@@ -151,24 +153,21 @@ Fais-le **en 4G, wifi coupé**, pour passer par internet comme Ludo :
 
 ## 6. Envoyer un lot (depuis le PC)
 
-Sur le PC, dans le dossier du projet, après l'export :
+Sur le PC, dans le dossier du projet :
 
 ```powershell
 python controle_scan_jev.py --lot --export ./export
 ```
 
-```powershell
-.\scripts\envoyer_lot.ps1 -Pi alexis@raspberrypi -Dossier ~/dentalAi
-```
+Ouvre ensuite `https://<nom-du-pi>.<ton-tailnet>.ts.net:8443/admin`,
+connecte-toi avec ton compte (déclaré dans `VALIDATION_ADMINS`), choisis
+le palier et dépose `export\lot.zip`. Le lot est en ligne aussitôt ;
+Ludo le voit en rechargeant sa page. L'analyse de ses réponses se lance
+d'elle-même quand il a fini, et le verdict s'affiche dans `/admin`.
 
-Remplace `alexis@raspberrypi` par ton utilisateur et le nom du Pi (nom
-Tailscale ou adresse). Le nouveau lot remplace l'ancien d'un coup ; les
-réponses déjà données sont conservées. Si Windows refuse d'exécuter le
-script, autorise une fois les scripts locaux :
-
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-```
+L'ancien envoi par SSH (`scripts\envoyer_lot.ps1`) reste possible tant
+qu'aucun lot n'a été envoyé depuis `/admin` : ce lot est repris comme
+lot n° 1.
 
 ## 7. Sauvegardes
 
@@ -239,4 +238,6 @@ docker compose stop serveur
 | « Trop de tentatives » | Attendre 15 min (compte) ou 1 h (adresse). Les essais sont dans le journal. |
 | Le micro ne s'active pas | La page doit être ouverte en HTTPS (adresse Funnel) et le micro autorisé dans les réglages du navigateur. |
 | `permission denied` sur `donnees/` | `UID`/`GID` de `.env` ne correspondent pas à ton utilisateur (`id -u`, `id -g`). |
-| Le nouveau lot n'apparaît pas | Recharger la page ; vérifier `ls ~/dentalAi/export/site/lot.json` sur le Pi. |
+| Le nouveau lot n'apparaît pas | Recharger la page ; l'historique de `/admin` doit le montrer comme lot actif. |
+| `/admin` répond « Réservé à l'administration » | Le compte n'est pas dans `VALIDATION_ADMINS` (`.env`), puis `docker compose up -d serveur`. |
+| Envoi du lot refusé | Le message indique la raison ; déposer `export/lot.zip` tel que produit par `--export`. |

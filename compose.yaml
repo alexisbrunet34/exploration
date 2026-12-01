@@ -52,8 +52,17 @@ services:
     environment:
       VALIDATION_COOKIE_SECURE: ${VALIDATION_COOKIE_SECURE:-1}
       VALIDATION_ENTETE_IP: ${VALIDATION_ENTETE_IP:-}
-      # Le dossier export entier est monté (pas export/site) : un nouveau
-      # lot peut remplacer l'ancien d'un coup (scripts/envoyer_lot.ps1)
+      # Administration (/admin) : comptes autorisés, séparés par des virgules
+      VALIDATION_ADMINS: ${VALIDATION_ADMINS:-}
+      VALIDATION_COMPTE_REFERENCE: ${VALIDATION_COMPTE_REFERENCE:-ludo}
+      VALIDATION_PALIERS: ${VALIDATION_PALIERS:-10,20,30,50,100}
+      VALIDATION_KAPPA_MIN: ${VALIDATION_KAPPA_MIN:-0.6}
+      VALIDATION_DEFAUTS_MAX: ${VALIDATION_DEFAUTS_MAX:-0}
+      VALIDATION_ANALYSE_AUTO: ${VALIDATION_ANALYSE_AUTO:-1}
+      # Heure de France dans l'administration (sans base de fuseaux)
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
+      # Ancien envoi par scripts/envoyer_lot.ps1 : repris comme lot n° 1.
+      # Les lots envoyés depuis /admin sont dans donnees/lots/
       VALIDATION_LOT: /export/site
     volumes:
       - ./donnees:/donnees          # comptes, réponses, audios, sauvegardes

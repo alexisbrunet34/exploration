@@ -1,6 +1,6 @@
 """
 Base SQLite du serveur (DONNEES/validation.db) : sessions de connexion,
-tentatives de connexion échouées et réponses de validation.
+tentatives de connexion échouées, lots de cas et réponses de validation.
 """
 
 import hashlib
@@ -59,6 +59,23 @@ CREATE TABLE IF NOT EXISTS audios (
     supprime_le REAL
 );
 CREATE INDEX IF NOT EXISTS audios_reponse ON audios (reponse_id);
+
+-- Lots de cas envoyés depuis l'administration, un par session de
+-- validation (paliers de 10, 20, 30... cas). Le lot de plus grand numéro
+-- est le lot actif, celui que le prothésiste voit.
+CREATE TABLE IF NOT EXISTS lots (
+    numero      INTEGER PRIMARY KEY,
+    palier      INTEGER,
+    nb_cas      INTEGER NOT NULL,
+    site        TEXT NOT NULL,      -- dossier servi (lot.json, cas/)
+    prive       TEXT,               -- décisions du script, jamais servies
+    statut      TEXT NOT NULL,      -- en_cours, termine, abandonne
+    cree_le     REAL NOT NULL,
+    termine_le  REAL,
+    analyse_le  REAL,
+    resultat    TEXT,               -- indicateurs et verdict (JSON)
+    meta        TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 
@@ -74,6 +91,8 @@ COLONNES_AJOUTEES = {
         "horodatage_client": "REAL",
         # Empreinte du scan jugé (lot.json) : la réponse ne vaut que pour lui
         "cas_empreinte": "TEXT",
+        # Lot auquel la réponse appartient (NULL : avant les lots)
+        "lot": "INTEGER",
     },
     "audios": {
         "client_id": "TEXT",
@@ -85,7 +104,11 @@ INDEX_AJOUTES = (
     "ON reponses (compte, client_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS audios_client "
     "ON audios (compte, client_id)",
+    "CREATE INDEX IF NOT EXISTS reponses_lot ON reponses (lot, compte, cas_id)",
 )
+
+STATUTS_LOT = ("en_cours", "termine", "abandonne")
+_TOUS = object()
 
 
 def _hash(jeton: str) -> str:
@@ -188,26 +211,28 @@ class Base:
     def ajouter_reponse(self, compte: str, cas_id: str, lot_date, decision: str,
                         duree_ms, vues_vues: list, zooms: int, geste,
                         vues_3d: int = 0, client_id=None,
-                        horodatage_client=None, cas_empreinte=None) -> int:
+                        horodatage_client=None, cas_empreinte=None,
+                        lot=None) -> int:
         with self._connexion() as c:
             # Déjà reçue (renvoi après une coupure) : rien ne change
             existant = self._id_client(c, "reponses", compte, client_id)
             if existant is not None:
                 return existant
-            # Une nouvelle réponse remplace la précédente sur le même cas
+            # Une nouvelle réponse remplace la précédente sur le même cas,
+            # dans le même lot
             c.execute(
                 "UPDATE reponses SET annulee_le = ? WHERE compte = ? "
-                "AND cas_id = ? AND annulee_le IS NULL",
-                (time.time(), compte, cas_id),
+                "AND cas_id = ? AND lot IS ? AND annulee_le IS NULL",
+                (time.time(), compte, cas_id, lot),
             )
             cur = c.execute(
                 "INSERT INTO reponses (compte, cas_id, lot_date, decision, "
                 "duree_ms, vues_vues, zooms, vues_3d, geste, cree_le, "
-                "client_id, horodatage_client, cas_empreinte) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "client_id, horodatage_client, cas_empreinte, lot) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (compte, cas_id, lot_date, decision, duree_ms,
                  json.dumps(vues_vues), zooms, vues_3d, geste, time.time(),
-                 client_id, horodatage_client, cas_empreinte),
+                 client_id, horodatage_client, cas_empreinte, lot),
             )
         return cur.lastrowid
 
@@ -239,14 +264,15 @@ class Base:
             )
         return cur.rowcount == 1
 
-    def reponses_valides(self, compte: str) -> list:
+    def reponses_valides(self, compte: str, lot=_TOUS) -> list:
+        """Réponses non annulées du compte (d'un seul lot si lot est donné)."""
+        sql, params = "SELECT * FROM reponses WHERE compte = ? AND annulee_le IS NULL", [compte]
+        if lot is not _TOUS:
+            sql += " AND lot IS ?"
+            params.append(lot)
         with self._connexion() as c:
             c.row_factory = sqlite3.Row
-            rows = c.execute(
-                "SELECT * FROM reponses WHERE compte = ? "
-                "AND annulee_le IS NULL ORDER BY cree_le",
-                (compte,),
-            ).fetchall()
+            rows = c.execute(sql + " ORDER BY cree_le, id", params).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -254,6 +280,22 @@ class Base:
             d["vues_vues"] = json.loads(d["vues_vues"])
             out.append(d)
         return out
+
+    def lot_de_reponse(self, compte: str, rid: int):
+        with self._connexion() as c:
+            row = c.execute("SELECT lot FROM reponses WHERE id = ? AND compte = ?",
+                            (rid, compte)).fetchone()
+        return row[0] if row else None
+
+    def derniere_modification(self, compte: str, lot: int):
+        """Moment du dernier changement des réponses du compte dans le lot."""
+        with self._connexion() as c:
+            row = c.execute(
+                "SELECT MAX(MAX(cree_le, COALESCE(modifiee_le, 0), "
+                "COALESCE(annulee_le, 0))) FROM reponses WHERE compte = ? AND lot = ?",
+                (compte, lot),
+            ).fetchone()
+        return row[0]
 
     def reponse_active(self, compte: str, rid: int) -> bool:
         with self._connexion() as c:
@@ -298,3 +340,70 @@ class Base:
                 "SELECT * FROM audios WHERE compte = ? ORDER BY id", (compte,)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # --- lots -----------------------------------------------------------------
+
+    @staticmethod
+    def _lot(row):
+        if row is None:
+            return None
+        d = dict(row)
+        d["resultat"] = json.loads(d["resultat"]) if d["resultat"] else None
+        d["meta"] = json.loads(d["meta"] or "{}")
+        return d
+
+    def prochain_numero_lot(self) -> int:
+        with self._connexion() as c:
+            return (c.execute("SELECT MAX(numero) FROM lots").fetchone()[0] or 0) + 1
+
+    def creer_lot(self, numero: int, palier, nb_cas: int, site: str, prive,
+                  meta: dict | None = None) -> int:
+        """
+        Ajoute un lot, qui devient le lot actif. Le lot actif précédent,
+        s'il n'était pas terminé, est marqué abandonné.
+        """
+        with self._connexion() as c:
+            c.execute("UPDATE lots SET statut = 'abandonne' WHERE statut = 'en_cours'")
+            c.execute(
+                "INSERT INTO lots (numero, palier, nb_cas, site, prive, statut, "
+                "cree_le, meta) VALUES (?, ?, ?, ?, ?, 'en_cours', ?, ?)",
+                (numero, palier, nb_cas, site, prive, time.time(),
+                 json.dumps(meta or {}, ensure_ascii=False)),
+            )
+        return numero
+
+    def lot(self, numero: int):
+        with self._connexion() as c:
+            c.row_factory = sqlite3.Row
+            return self._lot(c.execute("SELECT * FROM lots WHERE numero = ?",
+                                       (numero,)).fetchone())
+
+    def lot_actif(self):
+        with self._connexion() as c:
+            c.row_factory = sqlite3.Row
+            return self._lot(c.execute(
+                "SELECT * FROM lots ORDER BY numero DESC LIMIT 1").fetchone())
+
+    def lots(self) -> list:
+        with self._connexion() as c:
+            c.row_factory = sqlite3.Row
+            return [self._lot(r) for r in
+                    c.execute("SELECT * FROM lots ORDER BY numero DESC")]
+
+    def maj_lot(self, numero: int, **champs):
+        if not champs:
+            return
+        if "resultat" in champs and champs["resultat"] is not None:
+            champs["resultat"] = json.dumps(champs["resultat"], ensure_ascii=False)
+        if "statut" in champs and champs["statut"] not in STATUTS_LOT:
+            raise ValueError(champs["statut"])
+        colonnes = ", ".join(f"{k} = ?" for k in champs)
+        with self._connexion() as c:
+            c.execute(f"UPDATE lots SET {colonnes} WHERE numero = ?",
+                      (*champs.values(), numero))
+
+    def rattacher_reponses_sans_lot(self, numero: int) -> int:
+        """Migration : les réponses d'avant les lots vont au lot donné."""
+        with self._connexion() as c:
+            return c.execute("UPDATE reponses SET lot = ? WHERE lot IS NULL",
+                             (numero,)).rowcount

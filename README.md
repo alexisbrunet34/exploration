@@ -141,6 +141,8 @@ export/
 - **Version du prompt** : `prive/` contient une empreinte des consignes
   envoyées à Jev, pour savoir avec quelle version chaque décision a été
   prise.
+- **Archive** : `export/lot.zip` regroupe `site/` et `prive/` ; c'est le
+  fichier à déposer dans l'administration du serveur (voir plus bas).
 - **Écrasement** : le dossier d'export est vidé à chaque export. Le script
   refuse un dossier non vide qu'il n'a pas créé lui-même.
 
@@ -153,6 +155,56 @@ elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
 > Mise en ligne sur le Raspberry Pi avec Tailscale Funnel, envoi des lots
 > et sauvegardes : voir [DEPLOIEMENT.md](DEPLOIEMENT.md).
+
+### Lots et paliers (administration)
+
+La validation se fait par **lots** de taille croissante, les **paliers**
+(10, 20, 30, 50 puis 100 cas). Si les stats d'un lot sont bonnes, le lot
+suivant passe au palier supérieur ; sinon on recommence au même palier.
+Découpage en récits : [docs/recits-paliers.md](docs/recits-paliers.md).
+
+1. Sur le PC, analyse et export d'un nouveau lot de N cas :
+
+   ```bash
+   python controle_scan_jev.py --lot --export ./export
+   ```
+
+2. Dans le navigateur, page **`/admin`** du serveur (compte
+   administrateur) : choisis le palier (le palier conseillé est
+   pré-sélectionné) et dépose `export/lot.zip`. Le lot devient le **lot
+   actif** : c'est celui que Ludo voit. Un lot entamé et pas fini doit
+   être abandonné explicitement (ses réponses restent en base).
+3. Ludo valide les cas. Il peut s'arrêter et reprendre quand il veut : la
+   page repart au premier cas sans réponse **du lot actif** et l'indique
+   (« Reprise au cas 8 sur 20 »).
+4. Dès qu'il a jugé tous les cas, le lot passe **terminé** et l'analyse de
+   l'accord se lance sur le serveur (même calcul que `analyse_accord.py`,
+   sur les seules réponses du lot). S'il annule ou complète ensuite une
+   réponse, l'analyse est refaite. Le bouton **Lancer l'analyse** la fait à
+   la demande, même sur un lot pas fini (analyse partielle).
+5. `/admin` affiche le verdict et le palier conseillé pour le lot suivant,
+   le rapport (`analyse.html`) et le tableau (`cas.csv`), et l'historique
+   de tous les lots.
+
+**Stats bonnes** : aucun défaut manqué et kappa ≥ 0,6, sur tous les cas du
+lot. Réglages dans `.env` (voir `.env.example`) :
+
+| Variable | Rôle | Défaut |
+|---|---|---|
+| `VALIDATION_ADMINS` | comptes qui ont accès à `/admin` | aucun |
+| `VALIDATION_COMPTE_REFERENCE` | compte du prothésiste | `ludo` |
+| `VALIDATION_PALIERS` | tailles des lots | `10,20,30,50,100` |
+| `VALIDATION_KAPPA_MIN` | kappa minimal | `0.6` |
+| `VALIDATION_DEFAUTS_MAX` | défauts manqués tolérés | `0` |
+| `VALIDATION_ANALYSE_AUTO` | analyse à la fin d'un lot (`0` : non) | `1` |
+
+Les fichiers des lots sont dans `donnees/lots/<numéro>/` : `site/` (servi
+à Ludo, sous `/lot/<numéro>/`), `prive/` (décisions du script, jamais
+servies) et `analyse/`. Un lot copié avant l'administration
+(`export/site`, `scripts/envoyer_lot.ps1`) est repris comme lot n° 1 avec
+ses réponses ; faute de décisions du script sur le serveur, son analyse se
+fait sur le PC. La transcription des commentaires vocaux reste sur le PC
+(`analyse_accord.py --transcrire`, avec `--lot N` pour un seul lot).
 
 ### Validation
 
@@ -202,7 +254,9 @@ le nombre de réponses en attente d'envoi.
   chargement et la liste des cas viennent du serveur), et la 3D d'un cas
   n'est disponible que si elle a déjà été ouverte ou si le réseau est là.
 - La réponse est enregistrée dès le geste. Il peut s'arrêter et reprendre
-  plus tard : la page repart au premier cas sans réponse.
+  plus tard : la page repart au premier cas sans réponse du lot actif.
+- Une réponse restée sur le téléphone pendant qu'un nouveau lot a été mis
+  en ligne est rattachée au lot sur lequel elle a été donnée.
 
 Pour chaque réponse, la base `donnees/validation.db` (table `reponses`)
 garde : la décision, les motifs, le commentaire, le temps passé sur le cas
@@ -248,10 +302,8 @@ Lance le serveur. Il redémarre tout seul avec le Pi :
 docker compose up -d serveur
 ```
 
-Copie ensuite le dossier `export/site` produit par `--export` (sur ton PC)
-dans `export/site` sur le Pi, avec `scripts/envoyer_lot.ps1` (voir
-[DEPLOIEMENT.md](DEPLOIEMENT.md)). Le serveur le relit à chaque requête,
-sans redémarrage.
+Envoie ensuite les lots depuis `/admin` (voir « Lots et paliers »), avec
+ton compte déclaré dans `VALIDATION_ADMINS`.
 
 ### three.js
 
@@ -299,7 +351,10 @@ contient que leur empreinte (scrypt avec sel). Une connexion reste valable
 
 ## Analyse de l'accord prothésiste / script
 
-Une fois que Ludo a validé des cas, récupère ses réponses (voir
+L'administration du serveur fait cette analyse d'elle-même pour chaque
+lot. Sur le PC, elle reste utile pour transcrire les commentaires vocaux
+ou comparer une autre version du prompt. Une fois que Ludo a validé des
+cas, récupère ses réponses (voir
 [DEPLOIEMENT.md](DEPLOIEMENT.md), `scripts\recuperer_donnees.ps1`), puis :
 
 ```bash
@@ -348,6 +403,9 @@ python -m pip install faster-whisper
 ```bash
 python analyse_accord.py --export ./export --reponses ./sauvegardes/validation-20261201-031700.tar.gz --transcrire
 ```
+
+**Un seul lot** : `--lot N` (numéro affiché dans `/admin`) ne garde que
+les réponses de ce lot ; `--export` désigne alors l'export de ce lot.
 
 **Ajuster le prompt** : modifie les consignes, refais l'export dans un
 autre dossier (`--export ./export_v2`), puis relance l'analyse sur les

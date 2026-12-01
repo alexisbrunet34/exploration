@@ -2,8 +2,8 @@
 Serveur de la page de validation.
 
 Toutes les adresses demandent une connexion, sauf la page de connexion et
-/sante. Le dossier du lot (export/site produit par controle_scan_jev.py
---export) est servi en lecture seule sous /lot/.
+/sante ; /admin est réservé aux comptes administrateurs. Les lots de cas
+(envoyés depuis /admin) sont servis en lecture seule sous /lot/<numéro>/.
 """
 
 import html
@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from typing import Literal
 
-from fastapi import FastAPI, Form, Request
+from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                PlainTextResponse, RedirectResponse, Response)
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from .base import Base
 from .comptes import Comptes
+from .lots import Lots, lire_lot_json
 
 COOKIE = "session"
 
@@ -90,6 +91,8 @@ class NouvelleReponse(BaseModel):
     zooms: int = Field(default=0, ge=0, le=10_000)
     vues_3d: int = Field(default=0, ge=0, le=10_000)
     geste: Literal["swipe", "bouton", "3d"] | None = None
+    # Lot affiché quand la décision a été prise (absent : lot actif)
+    lot: int | None = Field(default=None, ge=1)
 
 
 class ComplementReponse(BaseModel):
@@ -106,10 +109,23 @@ class Config:
     # En-tête qui porte l'adresse du visiteur derrière le tunnel (ex.
     # CF-Connecting-IP pour Cloudflare). Vide : adresse de la connexion.
     entete_ip: str = ""
+    # Administration (/admin) : comptes autorisés
+    admins: tuple = ()
+    # Compte dont les réponses servent de référence (le prothésiste)
+    compte_reference: str = "ludo"
+    # Tailles successives des lots
+    paliers: tuple = (10, 20, 30, 50, 100)
+    # Stats suffisantes pour passer au palier suivant
+    kappa_min: float = 0.6
+    defauts_max: int = 0
+    # Analyse lancée dès que le prothésiste a jugé tous les cas du lot
+    analyse_auto: bool = True
+    taille_max_lot_mo: int = 2048
 
     @classmethod
     def depuis_env(cls):
         e = os.environ
+        liste = lambda v: tuple(x.strip().lower() for x in v.split(",") if x.strip())
         return cls(
             donnees=e.get("VALIDATION_DONNEES", cls.donnees),
             lot=e.get("VALIDATION_LOT", cls.lot),
@@ -118,6 +134,16 @@ class Config:
                 e.get("VALIDATION_DUREE_SESSION_JOURS", cls.duree_session_jours)
             ),
             entete_ip=e.get("VALIDATION_ENTETE_IP", ""),
+            admins=liste(e.get("VALIDATION_ADMINS", "")),
+            compte_reference=e.get("VALIDATION_COMPTE_REFERENCE",
+                                   cls.compte_reference).strip().lower(),
+            paliers=tuple(sorted({int(x) for x in liste(e["VALIDATION_PALIERS"])}))
+            if e.get("VALIDATION_PALIERS") else cls.paliers,
+            kappa_min=float(e.get("VALIDATION_KAPPA_MIN", cls.kappa_min)),
+            defauts_max=int(e.get("VALIDATION_DEFAUTS_MAX", cls.defauts_max)),
+            analyse_auto=e.get("VALIDATION_ANALYSE_AUTO", "1") != "0",
+            taille_max_lot_mo=int(e.get("VALIDATION_TAILLE_MAX_LOT_MO",
+                                        cls.taille_max_lot_mo)),
         )
 
     @property
@@ -208,10 +234,22 @@ def create_app(config: Config | None = None) -> FastAPI:
     os.makedirs(config.donnees, exist_ok=True)
     base = Base(config.chemin_base)
     comptes = Comptes(config.chemin_comptes)
-    racine_lot = Path(config.lot).resolve()
+    lots = Lots(base, config)
+
+    # Lot envoyé avant l'administration (export/site copié sur le Pi) : il
+    # devient le lot n° 1, avec les réponses déjà données
+    if base.lot_actif() is None:
+        ancien = Path(config.lot).resolve()
+        contenu = lire_lot_json(str(ancien))
+        if contenu is not None:
+            base.creer_lot(1, None, len(contenu.get("cas", [])), str(ancien),
+                           None, {"migre": True})
+            n = base.rattacher_reponses_sans_lot(1)
+            journal.info("lot existant repris comme lot n° 1 (%s réponse(s))", n)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config, app.state.base, app.state.comptes = config, base, comptes
+    app.state.lots = lots
 
     def ip_client(request: Request):
         """
@@ -251,6 +289,16 @@ def create_app(config: Config | None = None) -> FastAPI:
                 )
             return PlainTextResponse("Connexion requise", status_code=401)
 
+        if request.url.path == "/admin" or request.url.path.startswith("/admin/"):
+            if compte not in config.admins:
+                journal.warning("accès refusé à %s pour « %s »", request.url.path, compte)
+                return PlainTextResponse("Réservé à l'administration", status_code=403)
+            # Écritures : seulement depuis une page de ce site
+            origine = request.headers.get("origin")
+            if (request.method != "GET" and origine
+                    and origine.split("://", 1)[-1] != request.headers.get("host")):
+                return PlainTextResponse("Origine refusée", status_code=403)
+
         # Écritures de l'API : JSON uniquement. Avec le cookie SameSite=Lax,
         # un autre site ne peut pas envoyer de réponse à la place de
         # l'utilisateur.
@@ -270,12 +318,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         h["Referrer-Policy"] = "no-referrer"
         # 'wasm-unsafe-eval' et blob: : décodeur Draco du viewer 3D
         # (WebAssembly exécuté dans un worker), servi par ce serveur
-        h["Content-Security-Policy"] = (
+        h.setdefault("Content-Security-Policy", (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
             "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
             "media-src 'self' blob:; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
-        )
+        ))
         if request.url.path.startswith("/static/"):
             # Revalidé à chaque chargement : une mise à jour est vue aussitôt
             h["Cache-Control"] = "no-cache"
@@ -341,12 +389,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         response.delete_cookie(COOKIE, path="/")
         return response
 
-    def lire_lot():
-        try:
-            with open(racine_lot / "lot.json", encoding="utf-8") as f:
-                return json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            return None
+    def lire_lot(numero=None):
+        """(ligne du lot, contenu de lot.json) ; lot actif par défaut."""
+        lot = base.lot(numero) if numero is not None else base.lot_actif()
+        if lot is None:
+            return None, None
+        return lot, lots.lot_json(lot)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -356,40 +404,58 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.get("/api/moi")
     def moi(request: Request):
-        return {"compte": request.state.compte}
+        return {"compte": request.state.compte,
+                "admin": request.state.compte in config.admins}
+
+    def _avec_numero(ligne, contenu):
+        return None if contenu is None else contenu | {"numero": ligne["numero"]}
 
     @app.get("/api/lot")
     def api_lot():
-        lot = lire_lot()
-        if lot is None:
+        ligne, contenu = lire_lot()
+        if contenu is None:
             return JSONResponse({"erreur": "aucun lot"}, status_code=404)
-        return lot
+        return _avec_numero(ligne, contenu)
 
     @app.get("/api/validation")
     def etat_validation(request: Request):
-        """Tout ce dont la page a besoin : cas, réponses déjà données, motifs."""
-        lot = lire_lot()
+        """
+        Tout ce dont la page a besoin : cas du lot actif, réponses déjà
+        données dans ce lot (reprise là où le prothésiste s'est arrêté),
+        motifs.
+        """
+        ligne, lot = lire_lot()
         empreintes = {c["id"]: c.get("empreinte") for c in (lot or {}).get("cas", [])}
         # Une réponse donnée sur une autre version du scan (même nom de
         # dossier, fichiers différents) ne compte pas : le cas est remontré
         reponses = {
             r["cas_id"]: {"id": r["id"], "decision": r["decision"]}
-            for r in base.reponses_valides(request.state.compte)
+            for r in (base.reponses_valides(request.state.compte, ligne["numero"])
+                      if ligne else [])
             if not (r.get("cas_empreinte") and empreintes.get(r["cas_id"])
                     and r["cas_empreinte"] != empreintes[r["cas_id"]])
         }
         return {
             "compte": request.state.compte,
-            "lot": lot,
+            "admin": request.state.compte in config.admins,
+            "lot": _avec_numero(ligne, lot),
             "reponses": reponses,
             "decisions": DECISIONS,
             "motifs": {d: [{"id": i, "libelle": l} for i, l in m]
                        for d, m in MOTIFS.items()},
         }
 
+    def suivre(taches: BackgroundTasks, compte: str, numero):
+        """Fin de lot et analyse automatique, après la réponse HTTP."""
+        if compte == config.compte_reference and numero is not None:
+            taches.add_task(lots.apres_reponse, numero)
+
     @app.post("/api/reponses")
-    def nouvelle_reponse(request: Request, r: NouvelleReponse):
-        lot = lire_lot()
+    def nouvelle_reponse(request: Request, r: NouvelleReponse,
+                         taches: BackgroundTasks):
+        # Une réponse restée en attente sur le téléphone est rattachée au
+        # lot qu'il affichait, même si un autre lot est actif depuis
+        ligne, lot = lire_lot(r.lot)
         cas = next((c for c in (lot or {}).get("cas", []) if c["id"] == r.cas_id), None)
         if cas is None:
             return JSONResponse({"erreur": "cas inconnu"}, status_code=404)
@@ -397,14 +463,17 @@ def create_app(config: Config | None = None) -> FastAPI:
             request.state.compte, r.cas_id, lot.get("date"), r.decision,
             r.duree_ms, r.vues_vues, r.zooms, r.geste, r.vues_3d,
             r.client_id, r.horodatage_client, cas.get("empreinte"),
+            lot=ligne["numero"],
         )
+        suivre(taches, request.state.compte, ligne["numero"])
         return {"id": rid}
 
     # Les routes suivantes acceptent le numéro de la réponse ou son
     # identifiant client (réponse créée hors ligne, numéro encore inconnu)
 
     @app.patch("/api/reponses/{ref}")
-    def completer_reponse(request: Request, ref: str, c: ComplementReponse):
+    def completer_reponse(request: Request, ref: str, c: ComplementReponse,
+                          taches: BackgroundTasks):
         connus = {i for m in MOTIFS.values() for i, _ in m}
         if not set(c.motifs) <= connus:
             return JSONResponse({"erreur": "motif inconnu"}, status_code=422)
@@ -413,6 +482,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                                       c.commentaire.strip()):
             return JSONResponse({"erreur": "réponse introuvable"},
                                 status_code=404)
+        suivre(taches, request.state.compte,
+               base.lot_de_reponse(request.state.compte, rid))
         return {"ok": True}
 
     @app.post("/api/reponses/{ref}/audio")
@@ -470,21 +541,40 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.delete("/api/reponses/{ref}")
-    def annuler_reponse(request: Request, ref: str):
+    def annuler_reponse(request: Request, ref: str, taches: BackgroundTasks):
         rid = base.resoudre("reponses", request.state.compte, ref)
         if rid is None or not base.annuler_reponse(request.state.compte, rid):
             return JSONResponse({"erreur": "réponse introuvable"},
                                 status_code=404)
+        suivre(taches, request.state.compte,
+               base.lot_de_reponse(request.state.compte, rid))
         return {"ok": True}
 
-    @app.get("/lot/{chemin:path}")
-    def fichier_lot(chemin: str):
-        cible = (racine_lot / chemin).resolve()
-        # Refuse toute sortie du dossier du lot (../, liens...)
-        if racine_lot not in cible.parents or not cible.is_file():
+    def servir_fichier(lot, chemin: str):
+        if lot is None:
+            return Response(status_code=404)
+        racine = lots.site(lot)
+        cible = (racine / chemin).resolve()
+        # Refuse toute sortie du dossier servi du lot (../, liens, prive/...)
+        if racine not in cible.parents or not cible.is_file():
             return Response(status_code=404)
         media = "application/octet-stream" if cible.suffix == ".drc" else None
         return FileResponse(cible, media_type=media,
                             headers={"Cache-Control": "private, max-age=3600"})
+
+    # Le numéro du lot est dans l'adresse : un fichier d'un ancien lot gardé
+    # en cache par le navigateur ne peut pas être pris pour celui d'un
+    # nouveau lot qui aurait un cas du même nom
+    @app.get("/lot/{numero:int}/{chemin:path}")
+    def fichier_lot(numero: int, chemin: str):
+        return servir_fichier(base.lot(numero), chemin)
+
+    # Ancienne adresse, sans numéro : lot actif
+    @app.get("/lot/{chemin:path}")
+    def fichier_lot_actif(chemin: str):
+        return servir_fichier(base.lot_actif(), chemin)
+
+    from .admin import installer_admin
+    installer_admin(app, config, base, lots)
 
     return app

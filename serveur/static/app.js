@@ -46,7 +46,12 @@ async function api(methode, url, corps) {
   return r.json();
 }
 
-const urlLot = (fichier, cas) => `/lot/cas/${encodeURIComponent(cas.id)}/${fichier}`;
+// Le numéro du lot est dans l'adresse : pas de confusion, dans le cache du
+// navigateur, avec un cas du même nom d'un lot précédent
+const urlLot = (fichier, cas) => {
+  const lot = etat.lot && etat.lot.numero ? `${etat.lot.numero}/` : "";
+  return `/lot/${lot}cas/${encodeURIComponent(cas.id)}/${fichier}`;
+};
 
 // ------------------------------------------------------------
 // Démarrage
@@ -78,9 +83,10 @@ async function demarrer() {
     deconnexion: () => { location.href = "/connexion?suite=/"; },
   });
   // Écritures pas encore envoyées (coupure, page rechargée) : déjà
-  // comptées comme faites
+  // comptées comme faites, si elles portent sur ce lot
+  const numero = etat.lot && etat.lot.numero;
   for (const op of Boite.enAttente()) {
-    if (op.type === "creer") {
+    if (op.type === "creer" && (op.corps.lot || numero) === numero) {
       etat.reponses[op.corps.cas_id] = { ref: op.ref, decision: op.corps.decision };
     } else if (op.type === "annuler") {
       for (const [cas, r] of Object.entries(etat.reponses)) {
@@ -96,10 +102,18 @@ async function demarrer() {
     if (!Boite.persistante() && Boite.nombre()) e.preventDefault();
   });
 
+  if (data.admin) $("lien-admin").hidden = false;
   installerGestes();
   installerBoutons();
   afficherSuivant();
-  if (!lireStockage("aide-vue")) ouvrirAide();
+  if (!lireStockage("aide-vue")) {
+    ouvrirAide();
+  } else {
+    // Reprise d'un lot entamé : là où il s'était arrêté
+    const total = etat.cas.length;
+    const faits = etat.cas.filter((c) => etat.reponses[c.id]).length;
+    if (faits > 0 && faits < total) afficherToast(`Reprise au cas ${faits + 1} sur ${total}`);
+  }
 }
 
 function prochainCas() {
@@ -258,6 +272,7 @@ async function decider(decision, geste, dx = 0, dy = 0) {
     ref,
     corps: {
       cas_id: c.cas.id,
+      lot: etat.lot && etat.lot.numero,
       client_id: ref,
       horodatage_client: Date.now(),
       decision,

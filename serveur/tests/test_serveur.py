@@ -85,7 +85,7 @@ def test_connexion_et_acces(client):
     assert r.status_code == 303
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
-    assert client.get("/api/moi").json() == {"compte": "ludo"}
+    assert client.get("/api/moi").json()["compte"] == "ludo"
     assert client.get("/api/lot").json()["cas"][0]["id"] == "cas_a"
     assert client.get("/lot/cas/cas_a/vues/occlusale_travail.jpg").content == b"jpg"
     assert "/static/app.js" in client.get("/").text
@@ -189,7 +189,7 @@ def test_identifiant_sans_majuscules(client, config, monkeypatch):
     assert "ludo" in Comptes(config.chemin_comptes).lire()
     r = _connecter(client, nom="Ludo", mdp="mot-de-passe-de-test")
     assert r.status_code == 303
-    assert client.get("/api/moi").json() == {"compte": "ludo"}
+    assert client.get("/api/moi").json()["compte"] == "ludo"
 
 
 # --- validation -----------------------------------------------------------
