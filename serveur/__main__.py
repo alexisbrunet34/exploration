@@ -8,12 +8,20 @@ Commandes du serveur de validation.
                                                   passe générée
     python -m serveur compte NOM --supprimer      supprime le compte
     python -m serveur comptes                     liste les comptes
+    python -m serveur sauvegarder [--garder N]    archive la base et les
+                                                  audios dans
+                                                  DONNEES/sauvegardes/
 """
 
 import argparse
 import getpass
+import logging
 import os
+import sqlite3
 import sys
+import tarfile
+import tempfile
+from datetime import datetime
 
 from .app import Config
 from .base import Base
@@ -63,6 +71,44 @@ def commande_compte(args, config: Config):
         print(f"    {mdp}\n")
 
 
+def commande_sauvegarder(args, config: Config):
+    """
+    Archive cohérente de la base (copie SQLite faite par SQLite lui-même,
+    même serveur en marche) et des commentaires vocaux. Garde les N
+    dernières archives.
+    """
+    dossier = os.path.join(config.donnees, "sauvegardes")
+    os.makedirs(dossier, exist_ok=True)
+    nom = f"validation-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
+    chemin = os.path.join(dossier, nom)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        copie = os.path.join(tmp, "validation.db")
+        if os.path.exists(config.chemin_base):
+            source = sqlite3.connect(config.chemin_base)
+            cible = sqlite3.connect(copie)
+            with cible:
+                source.backup(cible)
+            source.close()
+            cible.close()
+        with tarfile.open(chemin + ".part", "w:gz") as tar:
+            if os.path.exists(copie):
+                tar.add(copie, arcname="validation.db")
+            audio = os.path.join(config.donnees, "audio")
+            if os.path.isdir(audio):
+                tar.add(audio, arcname="audio")
+            if os.path.exists(config.chemin_comptes):
+                tar.add(config.chemin_comptes, arcname="comptes.json")
+    os.replace(chemin + ".part", chemin)
+
+    archives = sorted(f for f in os.listdir(dossier)
+                      if f.startswith("validation-") and f.endswith(".tar.gz"))
+    for ancienne in archives[:-args.garder] if args.garder > 0 else []:
+        os.remove(os.path.join(dossier, ancienne))
+    # Dernière ligne : nom de l'archive, lu par le script de récupération
+    print(nom)
+
+
 def commande_demarrer(args, config: Config):
     import uvicorn
 
@@ -72,6 +118,8 @@ def commande_demarrer(args, config: Config):
     if not app.state.comptes.lire():
         print("Attention : aucun compte n'est défini. Crée-en un avec "
               "« python -m serveur compte NOM ».", file=sys.stderr)
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s : %(message)s")
     uvicorn.run(app, host=args.hote, port=args.port, proxy_headers=False,
                 server_header=False, log_level="info")
 
@@ -95,6 +143,11 @@ def main(argv=None):
 
     sub.add_parser("comptes", help="liste les comptes")
 
+    s = sub.add_parser("sauvegarder",
+                       help="archive la base et les audios (DONNEES/sauvegardes)")
+    s.add_argument("--garder", type=int, default=14,
+                   help="nombre d'archives conservées (défaut : 14)")
+
     args = p.parse_args(argv)
     config = Config.depuis_env()
 
@@ -102,6 +155,8 @@ def main(argv=None):
         commande_demarrer(args, config)
     elif args.commande == "compte":
         commande_compte(args, config)
+    elif args.commande == "sauvegarder":
+        commande_sauvegarder(args, config)
     elif args.commande == "comptes":
         noms = sorted(Comptes(config.chemin_comptes).lire())
         print("\n".join(noms) if noms else "Aucun compte.")

@@ -435,3 +435,76 @@ def test_identifiant_client_par_compte(client, config):
     assert _repondre(client, client_id=CID).status_code == 200
     assert len(client.app.state.base.reponses_valides("alexis")) == 1
     assert len(client.app.state.base.reponses_valides("ludo")) == 1
+
+
+# --- déploiement derrière le tunnel ---------------------------------------
+
+def _echecs_depuis(client, valeur_entete, n):
+    for k in range(n):
+        client.post("/connexion", data={"nom": f"robot{k}", "mdp": "x" * 12},
+                    headers={"X-Forwarded-For": valeur_entete})
+
+
+def test_adresse_ajoutee_par_le_tunnel(config):
+    """La dernière valeur de X-Forwarded-For compte : la première peut être
+    inventée par le visiteur pour échapper au blocage."""
+    config.entete_ip = "X-Forwarded-For"
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
+    client = TestClient(create_app(config))
+    for k in range(ECHECS_MAX_IP):
+        client.post("/connexion", data={"nom": f"robot{k}", "mdp": "x" * 12},
+                    headers={"X-Forwarded-For": f"10.0.0.{k}, 203.0.113.9"})
+    bloque = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
+                         headers={"X-Forwarded-For": "1.1.1.1, 203.0.113.9"},
+                         follow_redirects=False)
+    assert bloque.status_code == 429
+
+
+def test_adresse_inconnue_pas_de_blocage_global(client):
+    """Sans adresse fiable, des robots ne peuvent pas bloquer tout le monde."""
+    for k in range(ECHECS_MAX_IP + 5):
+        client.post("/connexion", data={"nom": f"robot{k}", "mdp": "x" * 12})
+    assert _connecter(client).status_code == 303
+
+
+def test_sauvegarde(client, config, monkeypatch, capsys):
+    import tarfile
+
+    _env(monkeypatch, config)
+    _connecter(client)
+    rid = _repondre(client).json()["id"]
+    _audio(client, rid)
+    cli.main(["sauvegarder"])
+    nom = capsys.readouterr().out.strip().splitlines()[-1]
+    chemin = os.path.join(config.donnees, "sauvegardes", nom)
+    with tarfile.open(chemin) as tar:
+        noms = tar.getnames()
+        assert "validation.db" in noms and "comptes.json" in noms
+        assert any(n.startswith("audio/ludo/") for n in noms)
+        tar.extract("validation.db", path=config.donnees + "/x", filter="data")
+    import sqlite3
+    c = sqlite3.connect(os.path.join(config.donnees, "x", "validation.db"))
+    assert c.execute("SELECT COUNT(*) FROM reponses").fetchone()[0] == 1
+
+    # Rotation : seules les N dernières archives restent
+    dossier = os.path.join(config.donnees, "sauvegardes")
+    for k in range(3):
+        open(os.path.join(dossier, f"validation-2000010{k}-000000.tar.gz"), "w").close()
+    cli.main(["sauvegarder", "--garder", "2"])
+    restantes = sorted(os.listdir(dossier))
+    assert len(restantes) == 2 and nom in restantes
+
+
+
+def test_blocage_selon_adresse_de_connexion(config):
+    """Sans en-tête : passerelle Docker = adresse inconnue (pas de blocage
+    commun à tous), adresse publique = blocage après trop d'échecs."""
+    Comptes(config.chemin_comptes).definir("ludo", MDP)
+    app = create_app(config)
+    for hote, attendu in (("172.20.0.1", 303), ("8.8.8.8", 429)):
+        client = TestClient(app, client=(hote, 50000))
+        for k in range(ECHECS_MAX_IP):
+            client.post("/connexion", data={"nom": f"robot-{hote}-{k}", "mdp": "x" * 12})
+        r = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
+                        follow_redirects=False)
+        assert r.status_code == attendu, hote

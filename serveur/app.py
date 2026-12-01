@@ -7,7 +7,9 @@ Toutes les adresses demandent une connexion, sauf la page de connexion et
 """
 
 import html
+import ipaddress
 import json
+import logging
 import os
 import re
 import time
@@ -27,6 +29,8 @@ from .base import Base
 from .comptes import Comptes
 
 COOKIE = "session"
+
+journal = logging.getLogger("validation")
 
 # Blocage après des échecs de connexion
 ECHECS_MAX_COMPTE = 5            # par compte...
@@ -209,12 +213,27 @@ def create_app(config: Config | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config, app.state.base, app.state.comptes = config, base, comptes
 
-    def ip_client(request: Request) -> str:
+    def ip_client(request: Request):
+        """
+        Adresse du visiteur, ou None si elle est inconnue. Derrière le
+        tunnel, elle vient de l'en-tête configuré ; on prend la DERNIÈRE
+        valeur, celle ajoutée par le tunnel : les précédentes peuvent avoir
+        été inventées par le visiteur lui-même.
+        """
         if config.entete_ip:
             valeur = request.headers.get(config.entete_ip, "")
-            if valeur:
-                return valeur.split(",")[0].strip()
-        return request.client.host if request.client else "inconnue"
+            if valeur.strip():
+                return valeur.split(",")[-1].strip()
+        hote = request.client.host if request.client else ""
+        try:
+            # Adresse non publique (le tunnel sur la machine, la passerelle
+            # Docker…) : tous les visiteurs auraient la même, on ne bloque
+            # donc pas par adresse (le blocage par compte reste)
+            if not ipaddress.ip_address(hote).is_global:
+                return None
+        except ValueError:
+            return None
+        return hote
 
     @app.middleware("http")
     async def securite(request: Request, call_next):
@@ -279,14 +298,17 @@ def create_app(config: Config | None = None) -> FastAPI:
                   suite: str = Form("/")):
         nom = nom.strip().lower()
         suite = _suite_sure(suite)
-        cle_compte, cle_ip = f"compte:{nom}", f"ip:{ip_client(request)}"
+        ip = ip_client(request)
+        cle_compte = f"compte:{nom}"
+        cle_ip = f"ip:{ip}" if ip else None
+        limites = [(cle_compte, ECHECS_MAX_COMPTE, FENETRE_COMPTE_S)]
+        if cle_ip:
+            limites.append((cle_ip, ECHECS_MAX_IP, FENETRE_IP_S))
 
-        for cle, maxi, fenetre in (
-            (cle_compte, ECHECS_MAX_COMPTE, FENETRE_COMPTE_S),
-            (cle_ip, ECHECS_MAX_IP, FENETRE_IP_S),
-        ):
+        for cle, maxi, fenetre in limites:
             n, premier = base.echecs_recents(cle, fenetre)
             if n >= maxi:
+                journal.warning("connexion bloquée : %s (adresse %s)", cle, ip or "inconnue")
                 minutes = max(1, round((premier + fenetre - time.time()) / 60))
                 return page_connexion(
                     f"Trop de tentatives. Réessaie dans {minutes} min.",
@@ -294,12 +316,15 @@ def create_app(config: Config | None = None) -> FastAPI:
                 )
 
         if not comptes.authentifier(nom, mdp):
-            base.noter_echec(cle_compte, cle_ip)
+            base.noter_echec(*[k for k in (cle_compte, cle_ip) if k])
+            journal.warning("échec de connexion : compte « %s », adresse %s",
+                            nom, ip or "inconnue")
             return page_connexion(
                 "Identifiant ou mot de passe incorrect.", nom, suite, status=401,
             )
 
         base.effacer_echecs(cle_compte)
+        journal.info("connexion : compte « %s », adresse %s", nom, ip or "inconnue")
         duree = config.duree_session_jours * 86400
         jeton = base.creer_session(nom, duree)
         response = RedirectResponse(suite, status_code=303)
