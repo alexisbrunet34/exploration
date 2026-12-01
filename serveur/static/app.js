@@ -12,7 +12,7 @@ const etat = {
   compte: null,
   lot: null,
   cas: [],            // cas du lot, dans l'ordre de présentation
-  reponses: {},       // cas_id -> { id, decision }
+  reponses: {},       // cas_id -> { ref, decision } (ref : id serveur ou client)
   decisions: {},
   motifs: {},
   courant: null,      // cas affiché et mesures associées
@@ -60,14 +60,42 @@ async function demarrer() {
     afficherMessage("Connexion impossible", "Vérifie ton réseau puis recharge la page.");
     return;
   }
+  const reponses = {};
+  for (const [cas, r] of Object.entries(data.reponses || {})) {
+    reponses[cas] = { ref: String(r.id), decision: r.decision };
+  }
   Object.assign(etat, {
     compte: data.compte,
     lot: data.lot,
     cas: (data.lot && data.lot.cas) || [],
-    reponses: data.reponses || {},
+    reponses,
     decisions: data.decisions,
     motifs: data.motifs,
   });
+
+  await Boite.demarrer(etat.compte, {
+    echec: echecEnvoi,
+    deconnexion: () => { location.href = "/connexion?suite=/"; },
+  });
+  // Écritures pas encore envoyées (coupure, page rechargée) : déjà
+  // comptées comme faites
+  for (const op of Boite.enAttente()) {
+    if (op.type === "creer") {
+      etat.reponses[op.corps.cas_id] = { ref: op.ref, decision: op.corps.decision };
+    } else if (op.type === "annuler") {
+      for (const [cas, r] of Object.entries(etat.reponses)) {
+        if (r.ref === op.ref) delete etat.reponses[cas];
+      }
+    }
+  }
+  Boite.abonner(majEnvoi);
+  window.addEventListener("online", () => majEnvoi(Boite.reponsesEnAttente()));
+  window.addEventListener("offline", () => majEnvoi(Boite.reponsesEnAttente()));
+  window.addEventListener("beforeunload", (e) => {
+    // Sans stockage local, la file disparaîtrait avec la page
+    if (!Boite.persistante() && Boite.nombre()) e.preventDefault();
+  });
+
   installerGestes();
   installerBoutons();
   afficherSuivant();
@@ -180,10 +208,13 @@ function choisirVue(i) {
   if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+const CAS_PRECHARGES = 3;   // pour continuer quelques cas sans réseau
+
 function prechargerSuivant(courant) {
-  const suivant = etat.cas.find((c) => c !== courant && !etat.reponses[c.id]);
-  if (!suivant) return;
-  suivant.vues.forEach((v) => { new Image().src = urlLot(v.fichier, suivant); });
+  etat.cas
+    .filter((c) => c !== courant && !etat.reponses[c.id])
+    .slice(0, CAS_PRECHARGES)
+    .forEach((cas) => cas.vues.forEach((v) => { new Image().src = urlLot(v.fichier, cas); }));
 }
 
 // Temps passé sur le cas, sans compter les moments où l'appli est en fond
@@ -219,18 +250,25 @@ async function decider(decision, geste, dx = 0, dy = 0) {
   etat.occupe = true;
   const c = etat.courant;
   const carte = $("carte");
+  const ref = nouvelId();
 
-  const envoi = api("POST", "/api/reponses", {
-    cas_id: c.cas.id,
-    decision,
-    duree_ms: dureeCourante(),
-    vues_vues: [...c.vuesVues],
-    zooms: c.zooms,
-    vues_3d: c.vues3d,
-    geste,
+  // Gardée sur le téléphone puis envoyée, avec ou sans réseau
+  const enregistrement = Boite.ajouter({
+    type: "creer",
+    ref,
+    corps: {
+      cas_id: c.cas.id,
+      client_id: ref,
+      horodatage_client: Date.now(),
+      decision,
+      duree_ms: dureeCourante(),
+      vues_vues: [...c.vuesVues],
+      zooms: c.zooms,
+      vues_3d: c.vues3d,
+      geste,
+    },
   });
 
-  // La carte part pendant l'envoi
   carte.classList.remove("retour");
   carte.classList.add("sortie");
   const tampon = carte.querySelector(TAMPONS[decision]);
@@ -239,21 +277,10 @@ async function decider(decision, geste, dx = 0, dy = 0) {
   carte.style.opacity = "0";
   const animation = new Promise((ok) => setTimeout(ok, 280));
 
-  let rep;
-  try {
-    [rep] = await Promise.all([envoi, animation]);
-  } catch (e) {
-    await animation;
-    // Échec : le cas revient, rien n'est perdu
-    afficherCas(c.cas, sortieVers(decision, dx, dy));
-    afficherToast("Réponse non enregistrée. Vérifie ta connexion et réessaie.",
-      { erreur: true });
-    etat.occupe = false;
-    return;
-  }
+  await Promise.all([enregistrement, animation]);
 
-  etat.reponses[c.cas.id] = { id: rep.id, decision };
-  etat.derniere = { id: rep.id, cas: c.cas, decision, dx, dy };
+  etat.reponses[c.cas.id] = { ref, decision };
+  etat.derniere = { ref, cas: c.cas, decision, dx, dy };
   etat.occupe = false;
   afficherSuivant();
 
@@ -271,12 +298,11 @@ async function annulerDerniere() {
   fermerToast();
   abandonnerMicro();
   fermerFeuille();
-  try {
-    await api("DELETE", `/api/reponses/${d.id}`);
-  } catch (e) {
-    afficherToast("Annulation impossible. Réessaie.", { erreur: true });
-    etat.occupe = false;
-    return;
+  // Pas encore envoyée : il suffit de la retirer de la boîte. Sinon, on
+  // envoie l'annulation (elle-même mise en file si besoin).
+  const retirees = await Boite.retirer((op) => op.ref === d.ref);
+  if (!retirees.some((op) => op.type === "creer")) {
+    await Boite.ajouter({ type: "annuler", ref: d.ref });
   }
   delete etat.reponses[d.cas.id];
   etat.derniere = null;
@@ -372,7 +398,6 @@ function installerBoutons() {
   $("zoom-fermer").addEventListener("click", fermerZoom);
   $("micro").addEventListener("click", basculerMicro);
   $("micro-suppr").addEventListener("click", supprimerAudio);
-  $("micro-reessayer").addEventListener("click", envoyerAudio);
 
   // Clavier (ordinateur)
   document.addEventListener("keydown", (e) => {
@@ -424,7 +449,7 @@ function ouvrirFeuille(decision) {
   }
   zone.hidden = !zone.children.length;
   $("commentaire").value = "";
-  reinitDictaphone(d.id);
+  reinitDictaphone(d.ref);
   $("feuille-fond").hidden = false;
   $("feuille").hidden = false;
 }
@@ -448,13 +473,7 @@ async function enregistrerFeuille(avecMotifs) {
   const commentaire = $("commentaire").value.trim();
   fermerFeuille();
   if (avecMotifs && (motifs.length || commentaire)) {
-    try {
-      await api("PATCH", `/api/reponses/${d.id}`, { motifs, commentaire });
-    } catch (e) {
-      afficherToast("Motifs non enregistrés. La décision, elle, est enregistrée.",
-        { erreur: true });
-      return;
-    }
+    await Boite.ajouter({ type: "completer", ref: d.ref, corps: { motifs, commentaire } });
   }
   const libelle = etat.decisions[d.decision] || "Réponse";
   afficherToast(`${libelle} enregistré`, { annuler: true });
@@ -467,7 +486,7 @@ async function enregistrerFeuille(avecMotifs) {
 const DUREE_MAX_AUDIO_MS = 3 * 60 * 1000;
 
 const dicta = {
-  rid: null,          // réponse à laquelle l'audio est rattaché
+  rid: null,          // réponse à laquelle l'audio est rattaché (ref)
   recorder: null,
   flux: null,
   morceaux: [],
@@ -518,7 +537,6 @@ function reinitDictaphone(rid) {
   $("micro-lecture").hidden = true;
   $("micro-lecture").removeAttribute("src");
   $("micro-suppr").hidden = true;
-  $("micro-reessayer").hidden = true;
   etatMicro("");
   majBoutonMicro();
 }
@@ -584,42 +602,64 @@ function abandonnerMicro() {
 
 async function envoyerAudio() {
   if (!dicta.blob || !dicta.rid) return;
-  $("micro-reessayer").hidden = true;
-  etatMicro("Envoi…");
-  try {
-    const r = await fetch(`/api/reponses/${dicta.rid}/audio?duree_ms=${Math.round(dicta.duree)}`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": dicta.blob.type || "audio/webm" },
-      body: dicta.blob,
-    });
-    if (r.status === 401) { location.href = "/connexion?suite=/"; return; }
-    if (!r.ok) throw new Error(`Erreur ${r.status}`);
-    dicta.audioId = (await r.json()).id;
-  } catch (e) {
-    etatMicro("Envoi échoué.", true);
-    $("micro-reessayer").hidden = false;
-    return;
-  }
+  const aid = nouvelId();
+  await Boite.ajouter({
+    type: "audio", ref: dicta.rid, aid, blob: dicta.blob, duree: dicta.duree,
+  });
+  dicta.audioId = aid;
   etatMicro(`Enregistré (${formatDuree(dicta.duree)})`);
   $("micro-suppr").hidden = false;
   majBoutonMicro();
 }
 
 async function supprimerAudio() {
-  const id = dicta.audioId;
+  const aid = dicta.audioId;
   dicta.audioId = null;
-  if (id) {
-    try { await api("DELETE", `/api/audios/${id}`); } catch (e) { /* rattaché à la réponse */ }
+  if (aid) {
+    // Pas encore envoyé : retiré de la boîte ; sinon suppression envoyée
+    const retires = await Boite.retirer((op) => op.type === "audio" && op.aid === aid);
+    if (!retires.length) await Boite.ajouter({ type: "suppr_audio", aid });
   }
   if (dicta.url) URL.revokeObjectURL(dicta.url);
   Object.assign(dicta, { blob: null, url: null, duree: 0 });
   $("micro-lecture").hidden = true;
   $("micro-lecture").removeAttribute("src");
   $("micro-suppr").hidden = true;
-  $("micro-reessayer").hidden = true;
   etatMicro("");
   majBoutonMicro();
+}
+
+// ------------------------------------------------------------
+// Envois en attente
+// ------------------------------------------------------------
+
+function majEnvoi(n) {
+  const e = $("envoi");
+  const horsLigne = navigator.onLine === false;
+  e.hidden = !n && !horsLigne;
+  e.classList.toggle("hors-ligne", horsLigne);
+  const attente = n === 1 ? "1 réponse en attente d'envoi" : `${n} réponses en attente d'envoi`;
+  // Pastille courte dans la barre, phrase complète dans l'infobulle
+  e.textContent = horsLigne ? (n ? `Hors ligne · ${n} en attente` : "Hors ligne")
+    : `⟳ ${n} en attente`;
+  e.title = horsLigne ? `Hors ligne. ${n ? attente : ""}` : attente;
+  const fin = $("fin-envoi");
+  if (fin) {
+    fin.textContent = n
+      ? `${attente} : garde la page ouverte, ou reviens plus tard avec du réseau.`
+      : "Toutes tes réponses sont envoyées.";
+  }
+}
+
+function echecEnvoi(op) {
+  // Refus définitif du serveur (ex. cas retiré du lot entre-temps)
+  if (op.type === "creer") {
+    const cas = op.corps.cas_id;
+    if (etat.reponses[cas] && etat.reponses[cas].ref === op.ref) delete etat.reponses[cas];
+    majProgression();
+  }
+  afficherToast("Une réponse a été refusée par le serveur et n'est pas enregistrée.",
+    { erreur: true });
 }
 
 // ------------------------------------------------------------
@@ -680,8 +720,14 @@ function afficherFin() {
     div.append(b, document.createTextNode(etat.decisions[d]));
     bilan.append(div);
   }
+  const envoi = document.createElement("p");
+  envoi.id = "fin-envoi";
+  const zone = document.createElement("div");
+  zone.className = "fin-zone";
+  zone.append(bilan, envoi);
   afficherMessage("C'est terminé, merci !",
-    `Tu as validé les ${etat.cas.length} cas.`, bilan);
+    `Tu as validé les ${etat.cas.length} cas.`, zone);
+  majEnvoi(Boite.reponsesEnAttente());
 }
 
 // ------------------------------------------------------------

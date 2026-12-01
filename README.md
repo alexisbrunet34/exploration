@@ -151,8 +151,8 @@ cas. Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
-> État actuel : connexion, validation par swipe, vue 3D et commentaires
-> vocaux. Le mode hors ligne arrive dans une prochaine version.
+> État actuel : connexion, validation par swipe, vue 3D, commentaires
+> vocaux et mode hors ligne. Reste le déploiement sur le Raspberry Pi.
 
 ### Validation
 
@@ -183,14 +183,35 @@ Le prothésiste voit un cas par carte, avec ses vues en vignettes :
   les côtés ; le pré-opératoire est masqué à l'ouverture. Les trois
   décisions sont aussi disponibles dans la 3D.
 - Sur ordinateur : flèches droite, gauche et haut ; Échap pour fermer.
+
+### Sans réseau
+
+Les décisions, motifs, annulations et commentaires vocaux sont d'abord
+gardés sur le téléphone (IndexedDB), puis envoyés dans l'ordre dès que le
+réseau le permet. Une pastille en haut de l'écran indique « Hors ligne » et
+le nombre de réponses en attente d'envoi.
+
+- La file survit à une fermeture ou un rechargement de la page : elle part
+  à la prochaine ouverture avec du réseau.
+- Une réponse annulée avant son envoi n'arrive jamais au serveur.
+- Chaque réponse et chaque audio portent un identifiant créé par le
+  téléphone : un renvoi après une coupure n'est enregistré qu'une fois.
+- Les vues des 3 cas suivants sont préchargées, pour continuer quelques cas
+  sans réseau.
+- Limites : la page doit être ouverte avec du réseau (le premier
+  chargement et la liste des cas viennent du serveur), et la 3D d'un cas
+  n'est disponible que si elle a déjà été ouverte ou si le réseau est là.
 - La réponse est enregistrée dès le geste. Il peut s'arrêter et reprendre
   plus tard : la page repart au premier cas sans réponse.
 
 Pour chaque réponse, la base `donnees/validation.db` (table `reponses`)
 garde : la décision, les motifs, le commentaire, le temps passé sur le cas
 (hors moments où l'appli est en arrière-plan), les vues regardées, le
-nombre d'agrandissements, le nombre d'ouvertures de la 3D, et le geste
-utilisé (swipe, bouton ou 3d). Une
+nombre d'agrandissements, le nombre d'ouvertures de la 3D, le geste
+utilisé (swipe, bouton ou 3d), l'identifiant créé par le téléphone
+(`client_id`) et le moment de la décision sur le téléphone
+(`horodatage_client`, en millisecondes), qui peut précéder l'enregistrement
+sur le serveur (`cree_le`) si la réponse a attendu le réseau. Une
 réponse annulée ou remplacée reste en base avec sa date d'annulation.
 
 Les commentaires vocaux sont dans `donnees/audio/<compte>/`, au format

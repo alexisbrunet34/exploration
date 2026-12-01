@@ -62,11 +62,28 @@ CREATE INDEX IF NOT EXISTS audios_reponse ON audios (reponse_id);
 """
 
 
-# Colonnes de « reponses » apparues après la première version : ajoutées
-# automatiquement à une base existante
+# Colonnes apparues après la première version : ajoutées automatiquement
+# à une base existante
 COLONNES_AJOUTEES = {
-    "vues_3d": "INTEGER NOT NULL DEFAULT 0",
+    "reponses": {
+        "vues_3d": "INTEGER NOT NULL DEFAULT 0",
+        # Identifiant créé par le téléphone : une réponse renvoyée après une
+        # coupure réseau n'est enregistrée qu'une fois
+        "client_id": "TEXT",
+        # Moment de la décision sur le téléphone (ms), même envoyée plus tard
+        "horodatage_client": "REAL",
+    },
+    "audios": {
+        "client_id": "TEXT",
+    },
 }
+
+INDEX_AJOUTES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS reponses_client "
+    "ON reponses (compte, client_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS audios_client "
+    "ON audios (compte, client_id)",
+)
 
 
 def _hash(jeton: str) -> str:
@@ -80,11 +97,14 @@ class Base:
         self.chemin = chemin
         with self._connexion() as c:
             c.executescript(SCHEMA)
-            # Colonnes ajoutées après la création de la table
-            colonnes = {r[1] for r in c.execute("PRAGMA table_info(reponses)")}
-            for nom, definition in COLONNES_AJOUTEES.items():
-                if nom not in colonnes:
-                    c.execute(f"ALTER TABLE reponses ADD COLUMN {nom} {definition}")
+            # Colonnes ajoutées après la création des tables
+            for table, ajouts in COLONNES_AJOUTEES.items():
+                colonnes = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                for nom, definition in ajouts.items():
+                    if nom not in colonnes:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {nom} {definition}")
+            for index in INDEX_AJOUTES:
+                c.execute(index)
 
     def _connexion(self):
         c = sqlite3.connect(self.chemin, timeout=10)
@@ -154,10 +174,24 @@ class Base:
 
     # --- réponses de validation ---------------------------------------------
 
+    def _id_client(self, c, table: str, compte: str, client_id):
+        if not client_id:
+            return None
+        row = c.execute(
+            f"SELECT id FROM {table} WHERE compte = ? AND client_id = ?",
+            (compte, client_id),
+        ).fetchone()
+        return row[0] if row else None
+
     def ajouter_reponse(self, compte: str, cas_id: str, lot_date, decision: str,
                         duree_ms, vues_vues: list, zooms: int, geste,
-                        vues_3d: int = 0) -> int:
+                        vues_3d: int = 0, client_id=None,
+                        horodatage_client=None) -> int:
         with self._connexion() as c:
+            # Déjà reçue (renvoi après une coupure) : rien ne change
+            existant = self._id_client(c, "reponses", compte, client_id)
+            if existant is not None:
+                return existant
             # Une nouvelle réponse remplace la précédente sur le même cas
             c.execute(
                 "UPDATE reponses SET annulee_le = ? WHERE compte = ? "
@@ -166,12 +200,21 @@ class Base:
             )
             cur = c.execute(
                 "INSERT INTO reponses (compte, cas_id, lot_date, decision, "
-                "duree_ms, vues_vues, zooms, vues_3d, geste, cree_le) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "duree_ms, vues_vues, zooms, vues_3d, geste, cree_le, "
+                "client_id, horodatage_client) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (compte, cas_id, lot_date, decision, duree_ms,
-                 json.dumps(vues_vues), zooms, vues_3d, geste, time.time()),
+                 json.dumps(vues_vues), zooms, vues_3d, geste, time.time(),
+                 client_id, horodatage_client),
             )
         return cur.lastrowid
+
+    def resoudre(self, table: str, compte: str, ref: str):
+        """Identifiant serveur d'après un numéro ou un identifiant client."""
+        if ref.isdigit():
+            return int(ref)
+        with self._connexion() as c:
+            return self._id_client(c, table, compte, ref)
 
     def completer_reponse(self, compte: str, rid: int, motifs: list,
                           commentaire: str) -> bool:
@@ -221,13 +264,18 @@ class Base:
 
     # --- commentaires vocaux -------------------------------------------------
 
+    def audio_existant(self, compte: str, client_id):
+        with self._connexion() as c:
+            return self._id_client(c, "audios", compte, client_id)
+
     def ajouter_audio(self, compte: str, rid: int, fichier: str, type_: str,
-                      taille: int, duree_ms) -> int:
+                      taille: int, duree_ms, client_id=None) -> int:
         with self._connexion() as c:
             cur = c.execute(
                 "INSERT INTO audios (reponse_id, compte, fichier, type, taille, "
-                "duree_ms, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (rid, compte, fichier, type_, taille, duree_ms, time.time()),
+                "duree_ms, cree_le, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, compte, fichier, type_, taille, duree_ms, time.time(),
+                 client_id),
             )
         return cur.lastrowid
 

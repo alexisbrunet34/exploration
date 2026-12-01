@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#f6f7f9">
   <title>Validation des scans</title>
   <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/boite.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -14,6 +15,7 @@
       <span id="compteur" class="compteur">…</span>
       <div class="jauge" aria-hidden="true"><div id="jauge-remplie"></div></div>
     </div>
+    <span id="envoi" class="envoi" role="status" hidden></span>
     <button id="btn-aide" class="icone" type="button" aria-label="Aide">?</button>
     <form method="post" action="/deconnexion">
       <button class="icone" type="submit" aria-label="Se déconnecter" title="Se déconnecter">
@@ -76,7 +78,6 @@
       <span id="micro-etat" class="micro-etat" role="status"></span>
       <audio id="micro-lecture" controls preload="metadata" hidden></audio>
       <div class="micro-actions">
-        <button id="micro-reessayer" type="button" class="lien" hidden>Réessayer l'envoi</button>
         <button id="micro-suppr" type="button" class="lien" hidden>Supprimer l'enregistrement</button>
       </div>
     </div>
@@ -144,6 +145,7 @@
       <p>Les boutons du bas font la même chose. Touche une vignette pour changer de vue, et l'image pour l'agrandir.</p>
       <p>Le bouton <strong>3D</strong> ouvre le modèle : un doigt pour tourner, deux pour zoomer et déplacer. Touche un fichier en bas pour le rendre transparent ou le masquer.</p>
       <p>Après chaque réponse, tu as quelques secondes pour l'annuler.</p>
+      <p>Sans réseau, tu peux continuer : les réponses sont gardées sur le téléphone et envoyées dès le retour du réseau.</p>
       <button id="aide-ok" type="button" class="principal">C'est parti</button>
     </div>
   </div>

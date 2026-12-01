@@ -9,6 +9,7 @@ Toutes les adresses demandent une connexion, sauf la page de connexion et
 import html
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,8 +73,13 @@ MOTIFS = {
 }
 
 
+MOTIF_CLIENT_ID = r"^[A-Za-z0-9_-]{8,64}$"
+
+
 class NouvelleReponse(BaseModel):
     cas_id: str = Field(max_length=200)
+    client_id: str | None = Field(default=None, pattern=MOTIF_CLIENT_ID)
+    horodatage_client: float | None = Field(default=None, ge=0)
     decision: Literal["conforme", "non_conforme", "impossible"]
     duree_ms: int | None = Field(default=None, ge=0, le=86_400_000)
     vues_vues: list[str] = Field(default_factory=list, max_length=50)
@@ -359,27 +365,41 @@ def create_app(config: Config | None = None) -> FastAPI:
         rid = base.ajouter_reponse(
             request.state.compte, r.cas_id, lot.get("date"), r.decision,
             r.duree_ms, r.vues_vues, r.zooms, r.geste, r.vues_3d,
+            r.client_id, r.horodatage_client,
         )
         return {"id": rid}
 
-    @app.patch("/api/reponses/{rid}")
-    def completer_reponse(request: Request, rid: int, c: ComplementReponse):
+    # Les routes suivantes acceptent le numéro de la réponse ou son
+    # identifiant client (réponse créée hors ligne, numéro encore inconnu)
+
+    @app.patch("/api/reponses/{ref}")
+    def completer_reponse(request: Request, ref: str, c: ComplementReponse):
         connus = {i for m in MOTIFS.values() for i, _ in m}
         if not set(c.motifs) <= connus:
             return JSONResponse({"erreur": "motif inconnu"}, status_code=422)
-        if not base.completer_reponse(request.state.compte, rid, c.motifs,
+        rid = base.resoudre("reponses", request.state.compte, ref)
+        if rid is None or not base.completer_reponse(request.state.compte, rid, c.motifs,
                                       c.commentaire.strip()):
             return JSONResponse({"erreur": "réponse introuvable"},
                                 status_code=404)
         return {"ok": True}
 
-    @app.post("/api/reponses/{rid}/audio")
-    async def ajouter_audio(request: Request, rid: int, duree_ms: int | None = None):
+    @app.post("/api/reponses/{ref}/audio")
+    async def ajouter_audio(request: Request, ref: str,
+                            duree_ms: int | None = None,
+                            client_id: str | None = None):
         """Commentaire vocal d'une réponse : corps brut audio/*."""
         compte = request.state.compte
-        if not base.reponse_active(compte, rid):
+        if client_id is not None and not re.match(MOTIF_CLIENT_ID, client_id):
+            return JSONResponse({"erreur": "client_id invalide"}, status_code=422)
+        rid = base.resoudre("reponses", compte, ref)
+        if rid is None or not base.reponse_active(compte, rid):
             return JSONResponse({"erreur": "réponse introuvable"},
                                 status_code=404)
+        # Déjà reçu (renvoi après une coupure) : on ne garde pas de doublon
+        existant = base.audio_existant(compte, client_id)
+        if existant is not None:
+            return {"id": existant}
         type_ = request.headers["content-type"].split(";")[0].strip().lower()
         extension = AUDIO_EXTENSIONS.get(type_, ".audio")
 
@@ -407,19 +427,21 @@ def create_app(config: Config | None = None) -> FastAPI:
         if duree_ms is not None:
             duree_ms = max(0, min(duree_ms, 3_600_000))
         aid = base.ajouter_audio(compte, rid, f"{compte}/{nom}", type_,
-                                 taille, duree_ms)
+                                 taille, duree_ms, client_id)
         return {"id": aid}
 
-    @app.delete("/api/audios/{aid}")
-    def supprimer_audio(request: Request, aid: int):
-        if not base.supprimer_audio(request.state.compte, aid):
+    @app.delete("/api/audios/{ref}")
+    def supprimer_audio(request: Request, ref: str):
+        aid = base.resoudre("audios", request.state.compte, ref)
+        if aid is None or not base.supprimer_audio(request.state.compte, aid):
             return JSONResponse({"erreur": "audio introuvable"},
                                 status_code=404)
         return {"ok": True}
 
-    @app.delete("/api/reponses/{rid}")
-    def annuler_reponse(request: Request, rid: int):
-        if not base.annuler_reponse(request.state.compte, rid):
+    @app.delete("/api/reponses/{ref}")
+    def annuler_reponse(request: Request, ref: str):
+        rid = base.resoudre("reponses", request.state.compte, ref)
+        if rid is None or not base.annuler_reponse(request.state.compte, rid):
             return JSONResponse({"erreur": "réponse introuvable"},
                                 status_code=404)
         return {"ok": True}
