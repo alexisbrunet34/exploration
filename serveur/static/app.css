@@ -55,6 +55,12 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor;
 .compteur { font-size: .9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .jauge { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--border); overflow: hidden; }
 #jauge-remplie { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.envoi {
+  flex: none; padding: 4px 10px; border-radius: 999px;
+  font-size: .78rem; font-weight: 600; white-space: nowrap;
+  background: var(--border); color: var(--muted);
+}
+.envoi.hors-ligne { background: var(--warn); color: #fff; }
 .icone {
   width: 40px; height: 40px; flex: none; display: grid; place-items: center;
   border: 0; border-radius: 50%; background: transparent; color: var(--muted);
@@ -150,6 +156,7 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor;
 }
 .message h1 { font-size: 1.4rem; margin: 0 0 8px; }
 .message p { color: var(--muted); margin: 4px 0; }
+.fin-zone { width: 100%; max-width: 360px; display: flex; flex-direction: column; align-items: center; }
 .bilan { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 18px 0; width: 100%; max-width: 360px; }
 .bilan div { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 6px; font-size: .85rem; }
 .bilan b { display: block; font-size: 1.4rem; }

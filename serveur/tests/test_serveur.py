@@ -379,3 +379,59 @@ def test_audio_autre_compte(client, config):
 def test_csp_audio(client):
     _connecter(client)
     assert "media-src 'self' blob:" in client.get("/").headers["content-security-policy"]
+
+
+# --- hors ligne : renvois sans doublon ------------------------------------
+
+CID = "0f8e2c1a-7b6d-4e5f-9a8b-1c2d3e4f5a6b"
+
+
+def test_creation_idempotente(client):
+    _connecter(client)
+    r1 = _repondre(client, client_id=CID, horodatage_client=1_700_000_000_000)
+    r2 = _repondre(client, client_id=CID, horodatage_client=1_700_000_000_000)
+    assert r1.json()["id"] == r2.json()["id"]
+    valides = client.app.state.base.reponses_valides("ludo")
+    assert len(valides) == 1 and valides[0]["client_id"] == CID
+    assert valides[0]["horodatage_client"] == 1_700_000_000_000
+
+
+def test_routes_par_identifiant_client(client):
+    _connecter(client)
+    _repondre(client, client_id=CID)
+    assert client.patch(f"/api/reponses/{CID}",
+                        json={"motifs": ["trou_dent"]}).status_code == 200
+    aid = "a1b2c3d4-0000-4000-8000-123456789abc"
+    url = f"/api/reponses/{CID}/audio?duree_ms=900&client_id={aid}"
+    entetes = {"Content-Type": "audio/webm"}
+    a1 = client.post(url, content=b"son", headers=entetes).json()["id"]
+    a2 = client.post(url, content=b"son", headers=entetes).json()["id"]
+    assert a1 == a2 and len(client.app.state.base.audios_du_compte("ludo")) == 1
+    assert client.delete(f"/api/audios/{aid}").status_code == 200
+    assert client.delete(f"/api/reponses/{CID}").status_code == 200
+    # Renvoi de l'annulation : déjà faite
+    assert client.delete(f"/api/reponses/{CID}").status_code == 404
+    assert client.app.state.base.reponses_valides("ludo") == []
+
+
+def test_identifiant_client_invalide(client):
+    _connecter(client)
+    assert _repondre(client, client_id="court").status_code == 422
+    assert _repondre(client, client_id="a b c d e f g h").status_code == 422
+    rid = _repondre(client).json()["id"]
+    r = client.post(f"/api/reponses/{rid}/audio?client_id=../../x", content=b"son",
+                    headers={"Content-Type": "audio/webm"})
+    assert r.status_code == 422
+
+
+def test_identifiant_client_par_compte(client, config):
+    """Le même identifiant client n'ouvre pas la réponse d'un autre compte."""
+    Comptes(config.chemin_comptes).definir("alexis", MDP)
+    _connecter(client)
+    _repondre(client, client_id=CID)
+    client.post("/deconnexion")
+    _connecter(client, nom="alexis")
+    assert client.delete(f"/api/reponses/{CID}").status_code == 404
+    assert _repondre(client, client_id=CID).status_code == 200
+    assert len(client.app.state.base.reponses_valides("alexis")) == 1
+    assert len(client.app.state.base.reponses_valides("ludo")) == 1
