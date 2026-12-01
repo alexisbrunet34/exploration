@@ -30,6 +30,7 @@
         <span class="tampon tampon-conforme">Conforme</span>
         <span class="tampon tampon-non-conforme">Non conforme</span>
         <span class="tampon tampon-impossible">Impossible à juger</span>
+        <button id="btn-3d" class="btn-3d" type="button" aria-label="Voir en 3D">3D</button>
         <button id="btn-zoom" class="btn-zoom" type="button" aria-label="Agrandir la vue">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
         </button>
@@ -92,6 +93,33 @@
     </div>
   </div>
 
+  <!-- Vue 3D (viewer3d.js, chargé à la première ouverture) -->
+  <div id="v3d" class="v3d" role="dialog" aria-modal="true" aria-labelledby="v3d-titre" hidden>
+    <canvas id="v3d-canvas"></canvas>
+    <div class="v3d-barre">
+      <span id="v3d-titre"></span>
+      <button id="v3d-fermer" type="button" class="icone" aria-label="Fermer la 3D">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div id="v3d-chargement" class="v3d-chargement" role="status"></div>
+    <div class="v3d-bas">
+      <div id="v3d-calques" class="v3d-rangee" aria-label="Fichiers affichés"></div>
+      <div id="v3d-vues" class="v3d-rangee" aria-label="Vues">
+        <button type="button" class="puce" data-vue="occlusale">Occlusale</button>
+        <button type="button" class="puce" data-vue="cote_a">Côté A</button>
+        <button type="button" class="puce" data-vue="cote_b">Côté B</button>
+        <button id="v3d-site" type="button" class="puce" data-vue="site">Site implantaire</button>
+        <button id="v3d-lumiere" type="button" class="puce"><span>Lumière de face</span></button>
+      </div>
+      <div class="v3d-decisions">
+        <button type="button" class="non-conforme" data-decision="non_conforme">✕ Non conforme</button>
+        <button type="button" class="impossible" data-decision="impossible">? Impossible</button>
+        <button type="button" class="conforme" data-decision="conforme">✓ Conforme</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Aide -->
   <div id="aide" class="aide" role="dialog" aria-modal="true" aria-labelledby="aide-titre" hidden>
     <div class="aide-carte">
@@ -102,6 +130,7 @@
         <li><span class="fleche impossible">↑</span><span>Glisse vers le haut : <strong>impossible à juger</strong> sur ces images</span></li>
       </ul>
       <p>Les boutons du bas font la même chose. Touche une vignette pour changer de vue, et l'image pour l'agrandir.</p>
+      <p>Le bouton <strong>3D</strong> ouvre le modèle : un doigt pour tourner, deux pour zoomer et déplacer. Touche un fichier en bas pour le rendre transparent ou le masquer.</p>
       <p>Après chaque réponse, tu as quelques secondes pour l'annuler.</p>
       <button id="aide-ok" type="button" class="principal">C'est parti</button>
     </div>

@@ -151,9 +151,8 @@ cas. Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
-> État actuel : connexion et validation par swipe sur les vues fixes. La
-> vue 3D, le dictaphone et le mode hors ligne arrivent dans les prochaines
-> versions.
+> État actuel : connexion, validation par swipe et vue 3D. Le dictaphone
+> et le mode hors ligne arrivent dans les prochaines versions.
 
 ### Validation
 
@@ -172,6 +171,13 @@ Le prothésiste voit un cas par carte, avec ses vues en vignettes :
   revient.
 - Toucher l'image l'agrandit (pincer pour zoomer, double appui pour
   zoomer ou revenir).
+- Le bouton **3D** ouvre les fichiers du cas dans leur repère commun :
+  un doigt pour tourner, deux pour zoomer et déplacer. Vues prédéfinies
+  (occlusale, côtés A et B, site implantaire), lumière de face ou
+  rasante, et chaque fichier peut être rendu transparent ou masqué.
+  L'antagoniste est masqué en vue occlusale et sur le site, affiché sur
+  les côtés ; le pré-opératoire est masqué à l'ouverture. Les trois
+  décisions sont aussi disponibles dans la 3D.
 - Sur ordinateur : flèches droite, gauche et haut ; Échap pour fermer.
 - La réponse est enregistrée dès le geste. Il peut s'arrêter et reprendre
   plus tard : la page repart au premier cas sans réponse.
@@ -179,7 +185,8 @@ Le prothésiste voit un cas par carte, avec ses vues en vignettes :
 Pour chaque réponse, la base `donnees/validation.db` (table `reponses`)
 garde : la décision, les motifs, le commentaire, le temps passé sur le cas
 (hors moments où l'appli est en arrière-plan), les vues regardées, le
-nombre d'agrandissements, et le geste utilisé (swipe ou bouton). Une
+nombre d'agrandissements, le nombre d'ouvertures de la 3D, et le geste
+utilisé (swipe, bouton ou 3d). Une
 réponse annulée ou remplacée reste en base avec sa date d'annulation.
 
 ### Mise en place
@@ -213,6 +220,17 @@ docker compose up -d serveur
 Copie ensuite le dossier `export/site` produit par `--export` (sur ton PC)
 dans `export/site` sur le Pi. Le serveur le relit à chaque requête, sans
 redémarrage.
+
+### three.js
+
+La vue 3D utilise [three.js](https://threejs.org) (licence MIT), copié dans
+`serveur/static/vendor/three/` : le site n'appelle aucun serveur externe.
+Seules les classes utiles sont gardées, en un fichier minifié. Pour changer
+de version (Node.js nécessaire) :
+
+```bash
+serveur/outils/maj_three.sh 0.186.1
+```
 
 ### Comptes
 

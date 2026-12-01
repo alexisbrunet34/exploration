@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS reponses (
     duree_ms      INTEGER,
     vues_vues     TEXT NOT NULL DEFAULT '[]',
     zooms         INTEGER NOT NULL DEFAULT 0,
+    vues_3d       INTEGER NOT NULL DEFAULT 0,
     geste         TEXT,
     cree_le       REAL NOT NULL,
     modifiee_le   REAL,
@@ -45,6 +46,13 @@ CREATE TABLE IF NOT EXISTS reponses (
 );
 CREATE INDEX IF NOT EXISTS reponses_compte ON reponses (compte, cas_id);
 """
+
+
+# Colonnes de « reponses » apparues après la première version : ajoutées
+# automatiquement à une base existante
+COLONNES_AJOUTEES = {
+    "vues_3d": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 def _hash(jeton: str) -> str:
@@ -58,6 +66,11 @@ class Base:
         self.chemin = chemin
         with self._connexion() as c:
             c.executescript(SCHEMA)
+            # Colonnes ajoutées après la création de la table
+            colonnes = {r[1] for r in c.execute("PRAGMA table_info(reponses)")}
+            for nom, definition in COLONNES_AJOUTEES.items():
+                if nom not in colonnes:
+                    c.execute(f"ALTER TABLE reponses ADD COLUMN {nom} {definition}")
 
     def _connexion(self):
         c = sqlite3.connect(self.chemin, timeout=10)
@@ -128,7 +141,8 @@ class Base:
     # --- réponses de validation ---------------------------------------------
 
     def ajouter_reponse(self, compte: str, cas_id: str, lot_date, decision: str,
-                        duree_ms, vues_vues: list, zooms: int, geste) -> int:
+                        duree_ms, vues_vues: list, zooms: int, geste,
+                        vues_3d: int = 0) -> int:
         with self._connexion() as c:
             # Une nouvelle réponse remplace la précédente sur le même cas
             c.execute(
@@ -138,10 +152,10 @@ class Base:
             )
             cur = c.execute(
                 "INSERT INTO reponses (compte, cas_id, lot_date, decision, "
-                "duree_ms, vues_vues, zooms, geste, cree_le) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "duree_ms, vues_vues, zooms, vues_3d, geste, cree_le) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (compte, cas_id, lot_date, decision, duree_ms,
-                 json.dumps(vues_vues), zooms, geste, time.time()),
+                 json.dumps(vues_vues), zooms, vues_3d, geste, time.time()),
             )
         return cur.lastrowid
 
