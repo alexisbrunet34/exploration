@@ -13,6 +13,8 @@ WORKDIR /app
 COPY serveur/requirements.txt serveur/requirements-dev.txt serveur/
 RUN pip install -r serveur/requirements.txt
 COPY serveur serveur
+# Analyse de l'accord, lancée par le serveur à la fin d'un lot
+COPY analyse_accord.py ./
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

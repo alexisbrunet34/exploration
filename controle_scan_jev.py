@@ -69,6 +69,7 @@ import os
 import re
 import shutil
 import tempfile
+import zipfile
 import warnings
 from datetime import datetime
 
@@ -1128,6 +1129,8 @@ DRACO_QUANTIZATION_BITS = 16
 DRACO_COMPRESSION_LEVEL = 7
 
 EXPORT_MARKER = ".export_validation"
+# Archive site/ + prive/, à déposer dans l'administration du serveur
+EXPORT_ARCHIVE = "lot.zip"
 
 
 def _draco():
@@ -1316,6 +1319,8 @@ def _prepare_export_dir(export_dir: str):
             )
         for sub in ("site", "prive"):
             shutil.rmtree(os.path.join(export_dir, sub), ignore_errors=True)
+        if os.path.isfile(os.path.join(export_dir, EXPORT_ARCHIVE)):
+            os.remove(os.path.join(export_dir, EXPORT_ARCHIVE))
     os.makedirs(export_dir, exist_ok=True)
     with open(marker, "w", encoding="utf-8") as f:
         f.write("Dossier généré par controle_scan_jev.py --export\n")
@@ -1404,7 +1409,29 @@ def write_export(results: list, export_dir: str, args) -> tuple:
         json.dump(lot, f, indent=2, ensure_ascii=False)
     with open(private_path, "w", encoding="utf-8") as f:
         json.dump(private, f, indent=2, ensure_ascii=False)
+    write_export_archive(export_dir)
     return lot_path, private_path
+
+
+def write_export_archive(export_dir: str) -> str:
+    """
+    DOSSIER/lot.zip : site/ et prive/, à déposer tel quel dans
+    l'administration du serveur de validation (page /admin). Les vues et
+    modèles, déjà compressés, sont stockés sans recompression.
+    """
+    chemin = os.path.join(export_dir, EXPORT_ARCHIVE)
+    with zipfile.ZipFile(chemin + ".part", "w") as z:
+        for sub in ("site", "prive"):
+            racine = os.path.join(export_dir, sub)
+            for dossier, _, fichiers in os.walk(racine):
+                for nom in sorted(fichiers):
+                    complet = os.path.join(dossier, nom)
+                    arc = os.path.relpath(complet, export_dir).replace(os.sep, "/")
+                    methode = (zipfile.ZIP_DEFLATED if nom.endswith(".json")
+                               else zipfile.ZIP_STORED)
+                    z.write(complet, arc, compress_type=methode)
+    os.replace(chemin + ".part", chemin)
+    return chemin
 
 # ============================================================
 # RAPPORT HTML
@@ -1883,6 +1910,8 @@ def main():
         lot_path, private_path = write_export(results, args.export, args)
         print(f"Export pour le site : {os.path.dirname(lot_path)}")
         print(f"Décisions de Jev (à garder sur le PC) : {private_path}")
+        print("Archive à déposer dans l'administration du serveur : "
+              f"{os.path.join(args.export, EXPORT_ARCHIVE)}")
 
 
 if __name__ == "__main__":

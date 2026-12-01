@@ -50,6 +50,17 @@ def test_export_structure(synthetic_lot, tmp_path):
     assert private["version_prompt"] == cs.PROMPT_VERSION
     assert all(c["sur_le_site"] for c in private["cas"])
 
+    # Archive à déposer dans l'administration : site/ et prive/ seulement
+    import zipfile
+    with zipfile.ZipFile(export / cs.EXPORT_ARCHIVE) as z:
+        noms = z.namelist()
+    assert "site/lot.json" in noms and "prive/decisions_jev.json" in noms
+    assert all(n.startswith(("site/", "prive/")) for n in noms)
+    assert sum(n.endswith(".drc") for n in noms) == 6
+    # Un nouvel export remplace l'archive
+    cs._prepare_export_dir(str(export))
+    assert not (export / cs.EXPORT_ARCHIVE).exists()
+
 
 def test_site_ne_contient_rien_de_la_decision(synthetic_lot, tmp_path):
     """Jugement à l'aveugle : aucune trace de Jev ni des alertes."""

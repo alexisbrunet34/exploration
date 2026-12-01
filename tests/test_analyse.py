@@ -253,3 +253,28 @@ def test_transcription_robuste(donnees, tmp_path, monkeypatch, capsys):
 def test_carte_neutre_sans_non_conforme():
     ind = aa.indicateurs([])
     assert "class=\"carte \"" in aa._cartes(ind)
+
+
+def test_filtre_par_lot(donnees, tmp_path, capsys):
+    """--lot : seulement les réponses du lot donné (lots de l'administration)."""
+    export, _, donnees_pi = donnees
+    base = Base(str(donnees_pi / "validation.db"))
+    base.ajouter_reponse("ludo", "c3", None, "conforme", 9000, [], 1, "swipe", lot=2)
+    base.ajouter_reponse("ludo", "c1", None, "conforme", 9000, [], 1, "swipe", lot=2)
+    sortie = tmp_path / "analyse"
+    aa.main(["--export", str(export), "--reponses", str(donnees_pi / "validation.db"),
+             "--sortie", str(sortie), "--lot", "2"])
+    # c1 accord, c3 refus à tort ; les réponses sans lot sont ignorées
+    assert "2 cas comparés" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="Aucune réponse"):
+        aa.main(["--export", str(export), "--reponses", str(donnees_pi / "validation.db"),
+                 "--sortie", str(sortie), "--lot", "5"])
+
+
+def test_verdict():
+    bon = {"defauts_manques": 0, "kappa": 0.8}
+    assert aa.verdict(bon)["bon"]
+    v = aa.verdict({"defauts_manques": 1, "kappa": 0.5})
+    assert not v["bon"] and len(v["raisons"]) == 2
+    assert not aa.verdict({"defauts_manques": 0, "kappa": None})["bon"]
+    assert aa.verdict({"defauts_manques": 1, "kappa": 0.7}, defauts_max=1)["bon"]

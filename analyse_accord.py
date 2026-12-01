@@ -119,10 +119,11 @@ def _extraire_archive(chemin: str, dossier: str):
     return os.path.join(dossier, "validation.db"), os.path.join(dossier, "audio")
 
 
-def charger_reponses(chemin: str, compte: str, tmp: str):
+def charger_reponses(chemin: str, compte: str, tmp: str, lot=None):
     """
     Dernière réponse non annulée du compte pour chaque cas, et ses
-    commentaires vocaux non supprimés.
+    commentaires vocaux non supprimés. Avec lot, seulement les réponses de
+    ce lot (numéro affiché dans l'administration du serveur).
     """
     if chemin.endswith((".tar.gz", ".tgz")):
         base, audio_racine = _extraire_archive(chemin, tmp)
@@ -134,10 +135,14 @@ def charger_reponses(chemin: str, compte: str, tmp: str):
 
     c = sqlite3.connect(Path(base).resolve().as_uri() + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
-    lignes = c.execute(
-        "SELECT * FROM reponses WHERE compte = ? AND annulee_le IS NULL "
-        "ORDER BY cree_le, id", (compte,),
-    ).fetchall()
+    sql, params = "SELECT * FROM reponses WHERE compte = ? AND annulee_le IS NULL", [compte]
+    if lot is not None:
+        colonnes = {r[1] for r in c.execute("PRAGMA table_info(reponses)")}
+        if "lot" not in colonnes:
+            raise SystemExit("Cette base ne contient pas de lots (--lot inutilisable).")
+        sql += " AND lot = ?"
+        params.append(lot)
+    lignes = c.execute(sql + " ORDER BY cree_le, id", params).fetchall()
     reponses = {}
     for r in lignes:
         d = dict(r)
@@ -408,6 +413,8 @@ def _vignette(export_dir: str, cas_id: str):
             except ImportError:
                 with open(chemin, "rb") as f:
                     data = f.read()
+            except Exception:  # image abîmée : pas de vignette, l'analyse continue
+                return None
             return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
     return None
 
@@ -618,6 +625,82 @@ def ecrire_csv(cas: list, chemin: str, details_test: bool = False):
 # PROGRAMME PRINCIPAL
 # ============================================================
 
+def verdict(ind: dict, kappa_min: float = 0.6, defauts_max: int = 0) -> dict:
+    """
+    Stats suffisantes pour passer au palier suivant ? Critères : pas plus de
+    defauts_max défauts manqués et un kappa d'au moins kappa_min.
+    """
+    raisons = []
+    if ind["defauts_manques"] > defauts_max:
+        raisons.append(f"{ind['defauts_manques']} défaut(s) manqué(s) "
+                       f"(maximum {defauts_max})")
+    if ind["kappa"] is None:
+        raisons.append("kappa non calculable")
+    elif ind["kappa"] < kappa_min:
+        virgule = lambda x: f"{x:.2f}".replace(".", ",")
+        raisons.append(f"kappa {virgule(ind['kappa'])} < {virgule(kappa_min)}")
+    return {"bon": not raisons, "raisons": raisons,
+            "kappa_min": kappa_min, "defauts_max": defauts_max}
+
+
+def resume(cas: list, ecartes: list) -> dict:
+    """Indicateurs principaux en JSON (tous les cas), pour l'administration."""
+    ind = indicateurs(cas)
+    return {
+        "n": ind["n"],
+        "accord": ind["accord"],
+        "kappa": ind["kappa"],
+        "defauts_manques": ind["defauts_manques"],
+        "nb_non_conformes": ind["nb_non_conformes"],
+        "fiabilite_production": ind["fiabilite_production"],
+        "conformes_reconnus": ind["conformes_reconnus"],
+        "nb_desaccords": sum(not c["accord"] for c in cas),
+        "nb_ecartes": len(ecartes),
+    }
+
+
+def analyser(export_dir: str, reponses_chemin: str, compte: str, sortie: str,
+             lot=None, details_test: bool = False, transcrire_vocaux: bool = False,
+             modele_whisper: str = "small", source=None) -> dict:
+    """
+    Analyse complète : écrit SORTIE/analyse.html et SORTIE/cas.csv et
+    renvoie {"cas", "ecartes", "resume", "html", "csv"}.
+    """
+    meta, decisions = charger_decisions(export_dir)
+    os.makedirs(sortie, exist_ok=True)
+    cache = os.path.join(sortie, "transcriptions.json")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        reponses, audios, audio_racine, comptes = charger_reponses(
+            reponses_chemin, compte, tmp, lot)
+        if not reponses:
+            autres = ", ".join(c for c in comptes if c != compte) or "aucun"
+            raise SystemExit(f"Aucune réponse du compte « {compte} » "
+                             f"(autres comptes : {autres}).")
+        if transcrire_vocaux:
+            fichiers = [a["fichier"] for liste in audios.values() for a in liste]
+            transcriptions = transcrire(fichiers, audio_racine, cache, modele_whisper)
+        else:
+            transcriptions = textes(lire_cache(cache))
+
+    cas, ecartes = construire_cas(decisions, reponses, audios, transcriptions)
+    if not cas:
+        raise SystemExit("Aucun cas jugé à la fois par le prothésiste et par le script "
+                         "(vérifie que l'export correspond au lot validé).")
+
+    page = rapport_html(meta, cas, ecartes, export_dir, compte, details_test,
+                        source or reponses_chemin)
+    chemin_html = os.path.join(sortie, "analyse.html")
+    with open(chemin_html + ".part", "w", encoding="utf-8") as f:
+        f.write(page)
+    os.replace(chemin_html + ".part", chemin_html)
+    chemin_csv = os.path.join(sortie, "cas.csv")
+    ecrire_csv(cas, chemin_csv + ".part", details_test)
+    os.replace(chemin_csv + ".part", chemin_csv)
+    return {"cas": cas, "ecartes": ecartes, "resume": resume(cas, ecartes),
+            "html": chemin_html, "csv": chemin_csv}
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip())
     p.add_argument("--export", default="./export",
@@ -632,50 +715,24 @@ def parse_args(argv=None):
                    help="modèle de transcription (tiny, base, small, medium ; défaut : small)")
     p.add_argument("--details-test", action="store_true",
                    help="détaille aussi les désaccords du groupe test")
+    p.add_argument("--lot", type=int,
+                   help="seulement les réponses de ce lot (numéro de l'administration)")
     return p.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    meta, decisions = charger_decisions(args.export)
-    os.makedirs(args.sortie, exist_ok=True)
-
-    with tempfile.TemporaryDirectory() as tmp:
-        reponses, audios, audio_racine, comptes = charger_reponses(
-            args.reponses, args.compte, tmp)
-        if not reponses:
-            autres = ", ".join(c for c in comptes if c != args.compte) or "aucun"
-            raise SystemExit(f"Aucune réponse du compte « {args.compte} » "
-                             f"(autres comptes : {autres}).")
-        transcriptions = {}
-        if args.transcrire:
-            fichiers = [a["fichier"] for liste in audios.values() for a in liste]
-            transcriptions = transcrire(
-                fichiers, audio_racine,
-                os.path.join(args.sortie, "transcriptions.json"), args.modele_whisper)
-        else:
-            transcriptions = textes(lire_cache(os.path.join(args.sortie, "transcriptions.json")))
-
-    cas, ecartes = construire_cas(decisions, reponses, audios, transcriptions)
-    if not cas:
-        raise SystemExit("Aucun cas jugé à la fois par le prothésiste et par le script "
-                         "(vérifie que l'export correspond au lot validé).")
-
-    page = rapport_html(meta, cas, ecartes, args.export, args.compte,
-                        args.details_test, args.reponses)
-    chemin_html = os.path.join(args.sortie, "analyse.html")
-    with open(chemin_html, "w", encoding="utf-8") as f:
-        f.write(page)
-    chemin_csv = os.path.join(args.sortie, "cas.csv")
-    ecrire_csv(cas, chemin_csv, args.details_test)
-
-    tous = indicateurs(cas)
+    res = analyser(args.export, args.reponses, args.compte, args.sortie,
+                   lot=args.lot, details_test=args.details_test,
+                   transcrire_vocaux=args.transcrire,
+                   modele_whisper=args.modele_whisper)
+    tous = res["resume"]
     print(f"{tous['n']} cas comparés : accord {_pct(tous['accord'])}, "
           f"kappa {_num(tous['kappa'])}, défauts manqués {tous['defauts_manques']}")
-    if ecartes:
-        print(f"{len(ecartes)} cas non comparés (détail dans le rapport)")
-    print(f"Rapport : {chemin_html}")
-    print(f"Tableau : {chemin_csv}")
+    if res["ecartes"]:
+        print(f"{len(res['ecartes'])} cas non comparés (détail dans le rapport)")
+    print(f"Rapport : {res['html']}")
+    print(f"Tableau : {res['csv']}")
 
 
 if __name__ == "__main__":

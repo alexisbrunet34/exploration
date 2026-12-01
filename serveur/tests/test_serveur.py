@@ -85,7 +85,7 @@ def test_connexion_et_acces(client):
     assert r.status_code == 303
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
-    assert client.get("/api/moi").json() == {"compte": "ludo"}
+    assert client.get("/api/moi").json()["compte"] == "ludo"
     assert client.get("/api/lot").json()["cas"][0]["id"] == "cas_a"
     assert client.get("/lot/cas/cas_a/vues/occlusale_travail.jpg").content == b"jpg"
     assert "/static/app.js" in client.get("/").text
@@ -189,7 +189,7 @@ def test_identifiant_sans_majuscules(client, config, monkeypatch):
     assert "ludo" in Comptes(config.chemin_comptes).lire()
     r = _connecter(client, nom="Ludo", mdp="mot-de-passe-de-test")
     assert r.status_code == 303
-    assert client.get("/api/moi").json() == {"compte": "ludo"}
+    assert client.get("/api/moi").json()["compte"] == "ludo"
 
 
 # --- validation -----------------------------------------------------------
@@ -255,17 +255,35 @@ def test_reponses_invalides(client):
     assert r.status_code == 415
 
 
-def test_reponses_par_compte(client, config):
+def test_validation_reservee_au_prothesiste(client, config):
+    """Seul le compte de référence (ludo) juge les cas."""
     Comptes(config.chemin_comptes).definir("alexis", MDP)
+    Comptes(config.chemin_comptes).definir("bob", MDP)
     _connecter(client)
     rid = _repondre(client).json()["id"]
+    aid = _audio(client, rid).json()["id"]
     client.post("/deconnexion")
+
+    _connecter(client, nom="bob")
+    assert client.get("/", headers={"accept": "text/html"}).status_code == 403
+    for r in (client.get("/api/validation"),
+              _repondre(client),
+              client.patch(f"/api/reponses/{rid}", json={"motifs": []}),
+              client.delete(f"/api/reponses/{rid}"),
+              _audio(client, rid),
+              client.delete(f"/api/audios/{aid}")):
+        assert r.status_code == 403 and "réservée au compte « ludo »" in r.text
+    assert client.get("/lot/../donnees/audio/ludo").status_code == 404
+    client.post("/deconnexion")
+
+    # Un administrateur est renvoyé vers l'administration
+    client.app.state.config.admins = ("alexis",)
     _connecter(client, nom="alexis")
-    assert client.get("/api/validation").json()["reponses"] == {}
-    # Impossible de modifier ou d'annuler la réponse d'un autre compte
-    assert client.delete(f"/api/reponses/{rid}").status_code == 404
-    assert client.patch(f"/api/reponses/{rid}",
-                        json={"motifs": []}).status_code == 404
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/admin"
+    assert _repondre(client).status_code == 403
+    assert len(client.app.state.base.reponses_valides("ludo")) == 1
+    assert client.app.state.base.reponses_valides("alexis") == []
 
 
 # --- vue 3D ---------------------------------------------------------------
@@ -364,18 +382,6 @@ def test_audio_refuse(client, config, monkeypatch):
     assert _audio(client, rid).status_code == 404
 
 
-def test_audio_autre_compte(client, config):
-    Comptes(config.chemin_comptes).definir("alexis", MDP)
-    _connecter(client)
-    rid = _repondre(client).json()["id"]
-    aid = _audio(client, rid).json()["id"]
-    client.post("/deconnexion")
-    _connecter(client, nom="alexis")
-    assert _audio(client, rid).status_code == 404
-    assert client.delete(f"/api/audios/{aid}").status_code == 404
-    assert client.get("/lot/../donnees/audio/ludo").status_code == 404
-
-
 def test_csp_audio(client):
     _connecter(client)
     assert "media-src 'self' blob:" in client.get("/").headers["content-security-policy"]
@@ -424,17 +430,18 @@ def test_identifiant_client_invalide(client):
     assert r.status_code == 422
 
 
-def test_identifiant_client_par_compte(client, config):
+def test_identifiant_client_par_compte(config):
     """Le même identifiant client n'ouvre pas la réponse d'un autre compte."""
-    Comptes(config.chemin_comptes).definir("alexis", MDP)
-    _connecter(client)
-    _repondre(client, client_id=CID)
-    client.post("/deconnexion")
-    _connecter(client, nom="alexis")
-    assert client.delete(f"/api/reponses/{CID}").status_code == 404
-    assert _repondre(client, client_id=CID).status_code == 200
-    assert len(client.app.state.base.reponses_valides("alexis")) == 1
-    assert len(client.app.state.base.reponses_valides("ludo")) == 1
+    from serveur.base import Base
+    os.makedirs(config.donnees, exist_ok=True)
+    base = Base(config.chemin_base)
+    r1 = base.ajouter_reponse("ludo", "cas_a", None, "conforme", 1, [], 0, "swipe",
+                              client_id=CID)
+    r2 = base.ajouter_reponse("bob", "cas_a", None, "conforme", 1, [], 0, "swipe",
+                              client_id=CID)
+    assert r1 != r2
+    assert base.resoudre("reponses", "bob", CID) == r2
+    assert not base.annuler_reponse("bob", r1)
 
 
 # --- déploiement derrière le tunnel ---------------------------------------
