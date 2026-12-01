@@ -1307,7 +1307,8 @@ def _jev_stability(runs: list):
     choices = [r["choix"] for r in runs if "choix" in r]
     if len(choices) < 2:
         return None
-    top = max(set(choices), key=choices.count)
+    # En cas d'égalité, le choix du premier appel (celui retenu) l'emporte
+    top = max(choices, key=lambda c: (choices.count(c), -choices.index(c)))
     return {
         "choix_majoritaire": top,
         "accord": round(choices.count(top) / len(choices), 3),
