@@ -297,6 +297,62 @@ contient que leur empreinte (scrypt avec sel). Une connexion reste valable
 - Le journal du serveur (`docker compose logs serveur`) trace les
   connexions et les échecs, avec l'adresse du visiteur.
 
+## Analyse de l'accord prothésiste / script
+
+Une fois que Ludo a validé des cas, récupère ses réponses (voir
+[DEPLOIEMENT.md](DEPLOIEMENT.md), `scripts\recuperer_donnees.ps1`), puis :
+
+```bash
+python analyse_accord.py --export ./export --reponses ./sauvegardes/validation-20261201-031700.tar.gz
+```
+
+Ou avec Docker :
+
+```bash
+docker compose run --rm analyse --export ./export --reponses ./sauvegardes/validation-20261201-031700.tar.gz
+```
+
+Le rapport `analyse/analyse.html` et le tableau `analyse/cas.csv` (à ouvrir
+dans Excel) comparent la décision de Ludo, prise comme référence, à celle
+du script :
+
+- **accord** et **kappa de Cohen** (accord corrigé du hasard : 1 parfait,
+  0 hasard), pour tous les cas, le groupe d'ajustement et le groupe test ;
+- **défauts manqués** : scans jugés non conformes par Ludo que le script
+  aurait envoyés en production. C'est l'erreur à ramener à zéro ;
+- part des envois en production validés par Ludo, et part des scans
+  conformes que le script reconnaît ;
+- matrices de confusion, avant et après les sécurités du script (seuil de
+  confiance, alertes) ;
+- stabilité de Jev (avec `--repetitions` à l'export), motifs de Ludo,
+  temps de décision, décisions très rapides sans zoom ni 3D ;
+- chaque désaccord, du plus grave au moins grave, avec une vue du cas,
+  les motifs et commentaires de Ludo, la décision, la confiance et les
+  alertes du script.
+
+Les désaccords du **groupe test** ne sont pas détaillés par défaut : ces
+cas servent à la mesure finale et ne doivent pas guider l'ajustement du
+prompt. Ajoute `--details-test` une fois le prompt figé.
+
+**Commentaires vocaux** : `--transcrire` les transcrit sur ce PC, sans
+service externe, avec [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+(le modèle est téléchargé au premier usage). Les transcriptions sont
+gardées dans `analyse/transcriptions.json` et ne sont pas refaites :
+
+```bash
+python -m pip install faster-whisper
+```
+
+```bash
+python analyse_accord.py --export ./export --reponses ./sauvegardes/validation-20261201-031700.tar.gz --transcrire
+```
+
+**Ajuster le prompt** : modifie les consignes, refais l'export dans un
+autre dossier (`--export ./export_v2`), puis relance l'analyse sur les
+mêmes réponses (`--export ./export_v2 --sortie ./analyse_v2`). Les
+réponses de Ludo portent sur les scans, pas sur une version du prompt :
+elles restent valables d'une version à l'autre.
+
 ## Tests
 
 Les tests utilisent des cas synthétiques générés à la volée.

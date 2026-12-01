@@ -16,9 +16,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY requirements.txt requirements-dev.txt ./
+COPY serveur/requirements.txt serveur/requirements.txt
 RUN pip install -r requirements-dev.txt
 
-COPY controle_scan_jev.py ./
+COPY controle_scan_jev.py analyse_accord.py ./
+# Le paquet serveur sert aux tests de l'analyse (archive de sauvegarde)
+COPY serveur ./serveur
 COPY tests ./tests
 
 # Dossier de travail : les chemins par défaut du script (./cas_patient,

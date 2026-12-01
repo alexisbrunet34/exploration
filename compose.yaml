@@ -3,6 +3,7 @@
 #   docker compose run --rm controle --lot --export ./export
 #   docker compose run --rm serveur compte NOM       # compte de validation
 #   docker compose up -d serveur                     # page de validation
+#   docker compose run --rm analyse --reponses ./sauvegardes/<archive>
 #   docker compose --profile dev run --rm tests      # tests du script
 #   docker compose --profile dev run --rm tests-serveur
 
@@ -17,6 +18,17 @@ services:
     # y lit cas_patient/ et .env, et y écrit renders_test/ et export/
     volumes:
       - .:/travail
+
+  # Accord prothésiste / script (voir README) :
+  #   docker compose run --rm analyse --reponses ./sauvegardes/validation-….tar.gz
+  analyse:
+    image: controle-scan-jev
+    build: .
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - .:/travail
+    entrypoint: ["python", "/app/analyse_accord.py"]
+    command: ["--help"]
 
   tests:
     image: controle-scan-jev
