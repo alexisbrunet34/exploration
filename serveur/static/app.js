@@ -102,7 +102,6 @@ async function demarrer() {
     if (!Boite.persistante() && Boite.nombre()) e.preventDefault();
   });
 
-  if (data.admin) $("lien-admin").hidden = false;
   installerGestes();
   installerBoutons();
   afficherSuivant();

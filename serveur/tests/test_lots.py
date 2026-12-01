@@ -205,9 +205,9 @@ def test_analyse_automatique(admin, ludo):
     repondre(ludo, "a1", "conforme")
     repondre(ludo, "a2", "non_conforme")
     assert base.lot(1)["analyse_le"] is None and base.lot(1)["statut"] == "en_cours"
-    # Les réponses d'un autre compte ne déclenchent rien
-    repondre(admin, "a3", "non_conforme")
-    assert base.lot(1)["statut"] == "en_cours"
+    # Un autre compte ne peut pas répondre à la place de Ludo
+    r = admin.post("/api/reponses", json={"cas_id": "a3", "decision": "non_conforme"})
+    assert r.status_code == 403 and base.lot(1)["statut"] == "en_cours"
 
     rid = repondre(ludo, "a3", "non_conforme")
     lot = base.lot(1)

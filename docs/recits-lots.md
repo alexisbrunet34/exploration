@@ -68,6 +68,9 @@ administrateurs, qui montre l'état des lots.*
 - Page `/admin` : lot actif (nombre de cas, progression de Ludo, statut),
   historique des lots avec leurs indicateurs et verdicts.
 - Ludo (non administrateur) reçoit 403 sur `/admin`.
+- Seul le compte de Ludo peut juger des cas : alexis est renvoyé vers
+  `/admin`, tout autre compte est refusé. L'analyse ne porte ainsi que sur
+  les réponses de Ludo.
 
 ### R4 — Envoyer un lot depuis l'admin
 

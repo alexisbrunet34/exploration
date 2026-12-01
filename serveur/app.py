@@ -2,7 +2,8 @@
 Serveur de la page de validation.
 
 Toutes les adresses demandent une connexion, sauf la page de connexion et
-/sante ; /admin est réservé aux comptes administrateurs. Les lots de cas
+/sante ; /admin est réservé aux comptes administrateurs, et la validation
+des cas au seul compte du prothésiste (VALIDATION_COMPTE_REFERENCE). Les lots de cas
 (envoyés depuis /admin) sont servis en lecture seule sous /lot/<numéro>/.
 """
 
@@ -48,6 +49,9 @@ AUDIO_EXTENSIONS = {
 
 # Adresses accessibles sans connexion
 PUBLIQUES = {"/connexion", "/sante"}
+
+# Validation des cas : réservée au compte du prothésiste
+VALIDATION = ("/api/validation", "/api/reponses", "/api/audios")
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -284,6 +288,17 @@ def create_app(config: Config | None = None) -> FastAPI:
                     f"/connexion?suite={quote(suite)}", status_code=303
                 )
             return PlainTextResponse("Connexion requise", status_code=401)
+
+        chemin = request.url.path
+        if compte is not None and compte != config.compte_reference and (
+                chemin == "/" or chemin.startswith(VALIDATION)):
+            # Seul le prothésiste juge les cas : un autre compte (alexis...)
+            # ne doit pas pouvoir répondre à sa place ni fausser l'analyse
+            if chemin == "/" and compte in config.admins:
+                return RedirectResponse("/admin", status_code=303)
+            return PlainTextResponse(
+                f"La validation des cas est réservée au compte "
+                f"« {config.compte_reference} ».", status_code=403)
 
         if request.url.path == "/admin" or request.url.path.startswith("/admin/"):
             if compte not in config.admins:

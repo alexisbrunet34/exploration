@@ -86,7 +86,9 @@ Compte de Ludo, avec une phrase de passe à lui dicter (affichée une fois) :
 docker compose run --rm serveur compte ludo --generer
 ```
 
-Ton compte, pour tester sans mélanger tes réponses aux siennes :
+Ton compte, pour l'administration (`/admin`). Il ne peut pas juger de
+cas : seul le compte de Ludo valide, pour que l'analyse ne porte que sur
+ses réponses.
 
 ```bash
 docker compose run --rm serveur compte alexis
@@ -135,8 +137,10 @@ Fais-le **en 4G, wifi coupé**, pour passer par internet comme Ludo :
 
 1. Ouvre l'adresse : la page de connexion s'affiche, avec un cadenas
    (certificat HTTPS valide).
-2. Connecte-toi avec ton compte : la liste des cas apparaît (ou « Aucun cas
-   à valider » tant qu'aucun lot n'est envoyé).
+2. Connecte-toi avec ton compte : tu arrives sur l'administration. Pour
+   voir la page de validation comme Ludo, connecte-toi avec son compte
+   (dans une fenêtre de navigation privée), sans garder de réponse : une
+   réponse donnée compte dans son lot.
 3. Sur le Pi, regarde le journal :
 
    ```bash
@@ -148,8 +152,8 @@ Fais-le **en 4G, wifi coupé**, pour passer par internet comme Ludo :
    Funnel ne transmet pas l'adresse du visiteur dans `X-Forwarded-For` :
    tout fonctionne quand même, seul le blocage par adresse est inactif
    (le blocage par compte reste actif).
-4. Teste le micro (commentaire vocal) : il ne fonctionne qu'en HTTPS, donc
-   seulement via cette adresse.
+4. Teste le micro (commentaire vocal) avec le compte de Ludo : il ne
+   fonctionne qu'en HTTPS, donc seulement via cette adresse.
 
 ## 6. Envoyer un lot (depuis le PC)
 

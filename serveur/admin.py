@@ -226,7 +226,7 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
 
     corps = f"""
 <header><h1>Administration</h1>
-  <div class='actions' style='margin:0'><a href='/'>Page de validation</a>
+  <div class='actions' style='margin:0'>
   <span class='muted'>{_e(compte)}</span>
   <form class='ligne' method='post' action='/deconnexion'>
     <button class='secondaire' type='submit'>Se déconnecter</button></form></div></header>

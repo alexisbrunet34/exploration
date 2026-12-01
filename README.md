@@ -149,7 +149,10 @@ export/
 ## Serveur de la page de validation
 
 Le dossier `serveur/` contient le site sur lequel le prothésiste valide les
-cas. Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
+cas. Seul son compte (`VALIDATION_COMPTE_REFERENCE`, `ludo` par défaut)
+peut juger des cas ; un compte administrateur qui ouvre la page de
+validation est renvoyé vers `/admin`, et tout autre compte est refusé.
+Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
