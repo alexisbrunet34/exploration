@@ -312,3 +312,70 @@ def test_migration_base_existante(tmp_path):
     assert anciennes[0]["vues_3d"] == 0
     base.ajouter_reponse("ludo", "cas_b", None, "impossible", 10, [], 0, "3d", 1)
     assert [r["vues_3d"] for r in base.reponses_valides("ludo")] == [0, 1]
+
+
+# --- commentaires vocaux --------------------------------------------------
+
+def _audio(client, rid, data=b"OggS-faux-audio", type_="audio/webm;codecs=opus"):
+    return client.post(f"/api/reponses/{rid}/audio?duree_ms=12000", content=data,
+                       headers={"Content-Type": type_})
+
+
+def test_audio_enregistre(client, config):
+    _connecter(client)
+    rid = _repondre(client).json()["id"]
+    r = _audio(client, rid)
+    assert r.status_code == 200
+    audio = client.app.state.base.audios_du_compte("ludo")[0]
+    assert audio["reponse_id"] == rid and audio["duree_ms"] == 12000
+    assert audio["type"] == "audio/webm" and audio["fichier"].endswith(".webm")
+    chemin = os.path.join(config.donnees, "audio", audio["fichier"])
+    assert open(chemin, "rb").read() == b"OggS-faux-audio"
+    # Pas de fichier temporaire laissé
+    assert not [f for f in os.listdir(os.path.dirname(chemin)) if f.endswith(".part")]
+
+    assert client.delete(f"/api/audios/{r.json()['id']}").status_code == 200
+    assert client.app.state.base.audios_du_compte("ludo")[0]["supprime_le"]
+    assert os.path.exists(chemin)  # supprimé en base, fichier conservé
+    assert client.delete(f"/api/audios/{r.json()['id']}").status_code == 404
+
+
+def test_audio_iphone(client):
+    _connecter(client)
+    rid = _repondre(client).json()["id"]
+    assert _audio(client, rid, type_="audio/mp4").status_code == 200
+    assert client.app.state.base.audios_du_compte("ludo")[0]["fichier"].endswith(".m4a")
+
+
+def test_audio_refuse(client, config, monkeypatch):
+    _connecter(client)
+    rid = _repondre(client).json()["id"]
+    # Mauvais type, corps vide, réponse inconnue
+    assert _audio(client, rid, type_="text/plain").status_code == 415
+    assert _audio(client, rid, data=b"").status_code == 422
+    assert _audio(client, 9999).status_code == 404
+    # Trop gros
+    monkeypatch.setattr("serveur.app.AUDIO_TAILLE_MAX", 10)
+    assert _audio(client, rid, data=b"x" * 11).status_code == 413
+    dossier = os.path.join(config.donnees, "audio", "ludo")
+    assert os.listdir(dossier) == []
+    # Réponse annulée : plus d'audio possible
+    client.delete(f"/api/reponses/{rid}")
+    assert _audio(client, rid).status_code == 404
+
+
+def test_audio_autre_compte(client, config):
+    Comptes(config.chemin_comptes).definir("alexis", MDP)
+    _connecter(client)
+    rid = _repondre(client).json()["id"]
+    aid = _audio(client, rid).json()["id"]
+    client.post("/deconnexion")
+    _connecter(client, nom="alexis")
+    assert _audio(client, rid).status_code == 404
+    assert client.delete(f"/api/audios/{aid}").status_code == 404
+    assert client.get("/lot/../donnees/audio/ludo").status_code == 404
+
+
+def test_csp_audio(client):
+    _connecter(client)
+    assert "media-src 'self' blob:" in client.get("/").headers["content-security-policy"]

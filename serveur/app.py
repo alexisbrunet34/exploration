@@ -33,6 +33,13 @@ FENETRE_COMPTE_S = 15 * 60       # ... sur 15 minutes
 ECHECS_MAX_IP = 20               # par adresse IP...
 FENETRE_IP_S = 60 * 60           # ... sur une heure
 
+# Commentaires vocaux
+AUDIO_TAILLE_MAX = 15 * 1024 * 1024       # ~3 min en Opus ou AAC, large marge
+AUDIO_EXTENSIONS = {
+    "audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a",
+    "audio/mpeg": ".mp3", "audio/aac": ".aac", "audio/wav": ".wav",
+}
+
 # Adresses accessibles sans connexion
 PUBLIQUES = {"/connexion", "/sante"}
 
@@ -222,11 +229,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         # Écritures de l'API : JSON uniquement. Avec le cookie SameSite=Lax,
         # un autre site ne peut pas envoyer de réponse à la place de
         # l'utilisateur.
+        # Seule exception : l'envoi d'un commentaire vocal, en audio/*.
+        type_attendu = ("audio/" if request.url.path.endswith("/audio")
+                        else "application/json")
         if (request.method in ("POST", "PATCH", "PUT")
                 and request.url.path.startswith("/api/")
                 and not request.headers.get("content-type", "")
-                .startswith("application/json")):
-            return PlainTextResponse("JSON attendu", status_code=415)
+                .startswith(type_attendu)):
+            return PlainTextResponse(f"{type_attendu} attendu", status_code=415)
 
         response = await call_next(request)
         h = response.headers
@@ -238,6 +248,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         h["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
             "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
+            "media-src 'self' blob:; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         )
         if request.url.path.startswith("/static/"):
@@ -359,6 +370,50 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not base.completer_reponse(request.state.compte, rid, c.motifs,
                                       c.commentaire.strip()):
             return JSONResponse({"erreur": "réponse introuvable"},
+                                status_code=404)
+        return {"ok": True}
+
+    @app.post("/api/reponses/{rid}/audio")
+    async def ajouter_audio(request: Request, rid: int, duree_ms: int | None = None):
+        """Commentaire vocal d'une réponse : corps brut audio/*."""
+        compte = request.state.compte
+        if not base.reponse_active(compte, rid):
+            return JSONResponse({"erreur": "réponse introuvable"},
+                                status_code=404)
+        type_ = request.headers["content-type"].split(";")[0].strip().lower()
+        extension = AUDIO_EXTENSIONS.get(type_, ".audio")
+
+        dossier = Path(config.donnees) / "audio" / compte
+        dossier.mkdir(parents=True, exist_ok=True)
+        nom = f"{rid}-{int(time.time() * 1000)}{extension}"
+        tmp = dossier / f".{nom}.part"
+        taille = 0
+        try:
+            with open(tmp, "wb") as f:
+                async for morceau in request.stream():
+                    taille += len(morceau)
+                    if taille > AUDIO_TAILLE_MAX:
+                        raise ValueError("trop gros")
+                    f.write(morceau)
+        except ValueError:
+            tmp.unlink(missing_ok=True)
+            return JSONResponse({"erreur": "enregistrement trop long"},
+                                status_code=413)
+        if taille == 0:
+            tmp.unlink(missing_ok=True)
+            return JSONResponse({"erreur": "enregistrement vide"},
+                                status_code=422)
+        os.replace(tmp, dossier / nom)
+        if duree_ms is not None:
+            duree_ms = max(0, min(duree_ms, 3_600_000))
+        aid = base.ajouter_audio(compte, rid, f"{compte}/{nom}", type_,
+                                 taille, duree_ms)
+        return {"id": aid}
+
+    @app.delete("/api/audios/{aid}")
+    def supprimer_audio(request: Request, aid: int):
+        if not base.supprimer_audio(request.state.compte, aid):
+            return JSONResponse({"erreur": "audio introuvable"},
                                 status_code=404)
         return {"ok": True}
 

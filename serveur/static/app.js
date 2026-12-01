@@ -269,6 +269,7 @@ async function annulerDerniere() {
   if (!d || etat.occupe) return;
   etat.occupe = true;
   fermerToast();
+  abandonnerMicro();
   fermerFeuille();
   try {
     await api("DELETE", `/api/reponses/${d.id}`);
@@ -369,6 +370,9 @@ function installerBoutons() {
   $("feuille-fond").addEventListener("click", () => enregistrerFeuille(false));
   $("feuille-annuler").addEventListener("click", annulerDerniere);
   $("zoom-fermer").addEventListener("click", fermerZoom);
+  $("micro").addEventListener("click", basculerMicro);
+  $("micro-suppr").addEventListener("click", supprimerAudio);
+  $("micro-reessayer").addEventListener("click", envoyerAudio);
 
   // Clavier (ordinateur)
   document.addEventListener("keydown", (e) => {
@@ -420,6 +424,7 @@ function ouvrirFeuille(decision) {
   }
   zone.hidden = !zone.children.length;
   $("commentaire").value = "";
+  reinitDictaphone(d.id);
   $("feuille-fond").hidden = false;
   $("feuille").hidden = false;
 }
@@ -432,6 +437,12 @@ function fermerFeuille() {
 async function enregistrerFeuille(avecMotifs) {
   const d = etat.derniere;
   if ($("feuille").hidden || !d) return;
+  // Un enregistrement en cours est arrêté et envoyé avant de fermer
+  if (dicta.enregistre()) {
+    $("feuille-ok").disabled = $("feuille-passer").disabled = true;
+    await arreterMicro();
+    $("feuille-ok").disabled = $("feuille-passer").disabled = false;
+  }
   const motifs = [...document.querySelectorAll(".motif[aria-pressed='true']")]
     .map((b) => b.dataset.id);
   const commentaire = $("commentaire").value.trim();
@@ -447,6 +458,168 @@ async function enregistrerFeuille(avecMotifs) {
   }
   const libelle = etat.decisions[d.decision] || "Réponse";
   afficherToast(`${libelle} enregistré`, { annuler: true });
+}
+
+// ------------------------------------------------------------
+// Dictaphone : un commentaire vocal par réponse, envoyé dès l'arrêt
+// ------------------------------------------------------------
+
+const DUREE_MAX_AUDIO_MS = 3 * 60 * 1000;
+
+const dicta = {
+  rid: null,          // réponse à laquelle l'audio est rattaché
+  recorder: null,
+  flux: null,
+  morceaux: [],
+  debut: 0,
+  minuterie: null,
+  abandon: false,
+  fini: null,         // promesse : arrêt + envoi terminés
+  blob: null,
+  duree: 0,
+  audioId: null,
+  url: null,
+  enregistre() { return Boolean(this.recorder && this.recorder.state === "recording"); },
+};
+
+const dictaphoneDisponible = () =>
+  Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+
+function typeAudio() {
+  // Chrome / Android : WebM Opus ; Safari / iPhone : MP4 (AAC)
+  for (const t of ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"]) {
+    if (MediaRecorder.isTypeSupported(t)) return t;
+  }
+  return "";
+}
+
+const formatDuree = (ms) => {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+function etatMicro(texte, erreur = false) {
+  $("micro-etat").textContent = texte;
+  $("micro-etat").classList.toggle("erreur", erreur);
+}
+
+function majBoutonMicro() {
+  const actif = dicta.enregistre();
+  $("micro").setAttribute("aria-pressed", String(actif));
+  $("micro-libelle").textContent = actif ? "Arrêter"
+    : dicta.audioId ? "Réenregistrer" : "Commentaire vocal";
+}
+
+function reinitDictaphone(rid) {
+  abandonnerMicro();
+  if (dicta.url) URL.revokeObjectURL(dicta.url);
+  Object.assign(dicta, { rid, blob: null, duree: 0, audioId: null, url: null });
+  $("dictaphone").hidden = !dictaphoneDisponible();
+  $("micro-lecture").hidden = true;
+  $("micro-lecture").removeAttribute("src");
+  $("micro-suppr").hidden = true;
+  $("micro-reessayer").hidden = true;
+  etatMicro("");
+  majBoutonMicro();
+}
+
+async function basculerMicro() {
+  if (dicta.enregistre()) await arreterMicro();
+  else await demarrerMicro();
+}
+
+async function demarrerMicro() {
+  if (dicta.audioId) await supprimerAudio();   // réenregistrer remplace
+  let flux;
+  try {
+    flux = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    etatMicro("Micro inaccessible : autorise-le dans les réglages du navigateur.", true);
+    return;
+  }
+  const type = typeAudio();
+  const recorder = new MediaRecorder(flux, type ? { mimeType: type } : undefined);
+  Object.assign(dicta, { recorder, flux, morceaux: [], abandon: false, debut: performance.now() });
+  recorder.addEventListener("dataavailable", (e) => { if (e.data.size) dicta.morceaux.push(e.data); });
+  dicta.fini = new Promise((ok) => {
+    // L'arrêt peut aussi venir du navigateur (écran verrouillé, appel…)
+    recorder.addEventListener("stop", async () => {
+      clearInterval(dicta.minuterie);
+      flux.getTracks().forEach((t) => t.stop());
+      dicta.duree = performance.now() - dicta.debut;
+      const blob = new Blob(dicta.morceaux, { type: recorder.mimeType || type || "audio/webm" });
+      dicta.recorder = null;
+      majBoutonMicro();
+      if (!dicta.abandon && blob.size) {
+        dicta.blob = blob;
+        dicta.url = URL.createObjectURL(blob);
+        $("micro-lecture").src = dicta.url;
+        $("micro-lecture").hidden = false;
+        await envoyerAudio();
+      }
+      ok();
+    }, { once: true });
+  });
+  recorder.start(1000);
+  majBoutonMicro();
+  etatMicro("● 0:00");
+  dicta.minuterie = setInterval(() => {
+    const ms = performance.now() - dicta.debut;
+    etatMicro(`● ${formatDuree(ms)}`);
+    if (ms >= DUREE_MAX_AUDIO_MS) arreterMicro();
+  }, 250);
+}
+
+async function arreterMicro() {
+  if (dicta.enregistre()) dicta.recorder.stop();
+  if (dicta.fini) await dicta.fini;
+}
+
+function abandonnerMicro() {
+  if (dicta.enregistre()) {
+    dicta.abandon = true;
+    dicta.recorder.stop();
+  }
+}
+
+async function envoyerAudio() {
+  if (!dicta.blob || !dicta.rid) return;
+  $("micro-reessayer").hidden = true;
+  etatMicro("Envoi…");
+  try {
+    const r = await fetch(`/api/reponses/${dicta.rid}/audio?duree_ms=${Math.round(dicta.duree)}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": dicta.blob.type || "audio/webm" },
+      body: dicta.blob,
+    });
+    if (r.status === 401) { location.href = "/connexion?suite=/"; return; }
+    if (!r.ok) throw new Error(`Erreur ${r.status}`);
+    dicta.audioId = (await r.json()).id;
+  } catch (e) {
+    etatMicro("Envoi échoué.", true);
+    $("micro-reessayer").hidden = false;
+    return;
+  }
+  etatMicro(`Enregistré (${formatDuree(dicta.duree)})`);
+  $("micro-suppr").hidden = false;
+  majBoutonMicro();
+}
+
+async function supprimerAudio() {
+  const id = dicta.audioId;
+  dicta.audioId = null;
+  if (id) {
+    try { await api("DELETE", `/api/audios/${id}`); } catch (e) { /* rattaché à la réponse */ }
+  }
+  if (dicta.url) URL.revokeObjectURL(dicta.url);
+  Object.assign(dicta, { blob: null, url: null, duree: 0 });
+  $("micro-lecture").hidden = true;
+  $("micro-lecture").removeAttribute("src");
+  $("micro-suppr").hidden = true;
+  $("micro-reessayer").hidden = true;
+  etatMicro("");
+  majBoutonMicro();
 }
 
 // ------------------------------------------------------------
