@@ -71,7 +71,8 @@ class NouvelleReponse(BaseModel):
     duree_ms: int | None = Field(default=None, ge=0, le=86_400_000)
     vues_vues: list[str] = Field(default_factory=list, max_length=50)
     zooms: int = Field(default=0, ge=0, le=10_000)
-    geste: Literal["swipe", "bouton"] | None = None
+    vues_3d: int = Field(default=0, ge=0, le=10_000)
+    geste: Literal["swipe", "bouton", "3d"] | None = None
 
 
 class ComplementReponse(BaseModel):
@@ -232,8 +233,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         h["X-Content-Type-Options"] = "nosniff"
         h["X-Frame-Options"] = "DENY"
         h["Referrer-Policy"] = "no-referrer"
+        # 'wasm-unsafe-eval' et blob: : décodeur Draco du viewer 3D
+        # (WebAssembly exécuté dans un worker), servi par ce serveur
         h["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
             "frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         )
         if request.url.path.startswith("/static/"):
@@ -343,7 +347,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             return JSONResponse({"erreur": "cas inconnu"}, status_code=404)
         rid = base.ajouter_reponse(
             request.state.compte, r.cas_id, lot.get("date"), r.decision,
-            r.duree_ms, r.vues_vues, r.zooms, r.geste,
+            r.duree_ms, r.vues_vues, r.zooms, r.geste, r.vues_3d,
         )
         return {"id": rid}
 

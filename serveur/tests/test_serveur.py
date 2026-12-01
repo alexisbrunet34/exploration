@@ -266,3 +266,49 @@ def test_reponses_par_compte(client, config):
     assert client.delete(f"/api/reponses/{rid}").status_code == 404
     assert client.patch(f"/api/reponses/{rid}",
                         json={"motifs": []}).status_code == 404
+
+
+# --- vue 3D ---------------------------------------------------------------
+
+def test_reponse_depuis_la_3d(client):
+    _connecter(client)
+    rid = _repondre(client, geste="3d", vues_3d=2).json()["id"]
+    rep = client.app.state.base.reponses_valides("ludo")[0]
+    assert rep["id"] == rid and rep["geste"] == "3d" and rep["vues_3d"] == 2
+
+
+def test_fichiers_3d_servis(client):
+    assert client.get("/static/viewer3d.js").status_code == 401
+    _connecter(client)
+    for url in ("/static/viewer3d.js", "/static/vendor/three/three-viewer.min.js",
+                "/static/vendor/three/draco/draco_decoder.wasm",
+                "/static/vendor/three/draco/draco_wasm_wrapper.js"):
+        assert client.get(url).status_code == 200, url
+    csp = client.get("/").headers["content-security-policy"]
+    assert "'wasm-unsafe-eval'" in csp and "worker-src 'self' blob:" in csp
+
+
+def test_migration_base_existante(tmp_path):
+    """Une base créée avant l'ajout de vues_3d reçoit la colonne."""
+    import sqlite3
+
+    from serveur.base import Base
+
+    chemin = tmp_path / "validation.db"
+    c = sqlite3.connect(chemin)
+    c.execute("""CREATE TABLE reponses (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        compte TEXT NOT NULL, cas_id TEXT NOT NULL, lot_date TEXT,
+        decision TEXT NOT NULL, motifs TEXT NOT NULL DEFAULT '[]',
+        commentaire TEXT NOT NULL DEFAULT '', duree_ms INTEGER,
+        vues_vues TEXT NOT NULL DEFAULT '[]', zooms INTEGER NOT NULL DEFAULT 0,
+        geste TEXT, cree_le REAL NOT NULL, modifiee_le REAL, annulee_le REAL)""")
+    c.execute("INSERT INTO reponses (compte, cas_id, decision, cree_le) "
+              "VALUES ('ludo', 'cas_a', 'conforme', 0)")
+    c.commit()
+    c.close()
+
+    base = Base(str(chemin))
+    anciennes = base.reponses_valides("ludo")
+    assert anciennes[0]["vues_3d"] == 0
+    base.ajouter_reponse("ludo", "cas_b", None, "impossible", 10, [], 0, "3d", 1)
+    assert [r["vues_3d"] for r in base.reponses_valides("ludo")] == [0, 1]

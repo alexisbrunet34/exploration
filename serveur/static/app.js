@@ -127,10 +127,12 @@ function afficherCas(cas, depuis) {
     vue: 0,
     vuesVues: new Set(),
     zooms: 0,
+    vues3d: 0,
     cumul: 0,
     debut: document.hidden ? null : performance.now(),
   };
 
+  $("btn-3d").hidden = !(cas.modeles && cas.modeles.length);
   const index = etat.cas.indexOf(cas) + 1;
   $("cas-nom").textContent = `Cas ${index}`;
   $("cas-nom").title = cas.id;
@@ -224,6 +226,7 @@ async function decider(decision, geste, dx = 0, dy = 0) {
     duree_ms: dureeCourante(),
     vues_vues: [...c.vuesVues],
     zooms: c.zooms,
+    vues_3d: c.vues3d,
     geste,
   });
 
@@ -299,7 +302,7 @@ function installerGestes() {
 
   carte.addEventListener("pointerdown", (e) => {
     if (etat.occupe || !$("feuille").hidden || e.button > 0) return;
-    if (e.target.closest(".vignettes, .btn-zoom")) return;
+    if (e.target.closest(".vignettes, .btn-zoom, .btn-3d")) return;
     depart = {
       x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId,
       // Mémorisé ici : avec la capture du pointeur, le relâchement est
@@ -353,6 +356,7 @@ function installerBoutons() {
   document.querySelectorAll(".action").forEach((b) =>
     b.addEventListener("click", () => decider(b.dataset.decision, "bouton")));
   $("btn-zoom").addEventListener("click", ouvrirZoom);
+  $("btn-3d").addEventListener("click", ouvrir3D);
   $("btn-aide").addEventListener("click", ouvrirAide);
   $("aide-ok").addEventListener("click", fermerAide);
   $("toast-annuler").addEventListener("click", annulerDerniere);
@@ -370,12 +374,14 @@ function installerBoutons() {
   document.addEventListener("keydown", (e) => {
     if (e.target.matches("textarea, input")) return;
     if (e.key === "Escape") {
-      if (!$("zoom").hidden) fermerZoom();
+      if (!$("v3d").hidden) module3D && module3D.fermer3D();
+      else if (!$("zoom").hidden) fermerZoom();
       else if (!$("feuille").hidden) enregistrerFeuille(false);
       else if (!$("aide").hidden) fermerAide();
       return;
     }
-    if (!$("zoom").hidden || !$("feuille").hidden || !$("aide").hidden) return;
+    if (!$("zoom").hidden || !$("feuille").hidden || !$("aide").hidden
+        || !$("v3d").hidden) return;
     const touches = { ArrowRight: "conforme", ArrowLeft: "non_conforme", ArrowUp: "impossible" };
     if (touches[e.key]) {
       e.preventDefault();
@@ -617,6 +623,31 @@ function fermerZoom() {
 
   window.addEventListener("resize", () => { if (!z.hidden) ajusterZoom(); });
 })();
+
+// ------------------------------------------------------------
+// Vue 3D : module chargé à la première ouverture
+// ------------------------------------------------------------
+
+let module3D = null;
+
+async function ouvrir3D() {
+  const c = etat.courant;
+  if (!c || etat.occupe) return;
+  c.vues3d += 1;
+  try {
+    module3D = module3D || await import("/static/viewer3d.js");
+  } catch (e) {
+    afficherToast("Impossible de charger la 3D. Vérifie ta connexion.", { erreur: true });
+    return;
+  }
+  // Le cas peut avoir changé pendant le chargement
+  if (etat.courant !== c) return;
+  module3D.ouvrir3D(c.cas, {
+    urlLot,
+    titre: `${$("cas-nom").textContent} · 3D`,
+    onDecision: (decision) => decider(decision, "3d"),
+  });
+}
 
 // ------------------------------------------------------------
 // Aide
