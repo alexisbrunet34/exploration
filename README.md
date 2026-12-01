@@ -337,7 +337,9 @@ prompt. Ajoute `--details-test` une fois le prompt figé.
 **Commentaires vocaux** : `--transcrire` les transcrit sur ce PC, sans
 service externe, avec [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
 (le modèle est téléchargé au premier usage). Les transcriptions sont
-gardées dans `analyse/transcriptions.json` et ne sont pas refaites :
+gardées dans `analyse/transcriptions.json` et ne sont pas refaites (sauf
+avec un autre modèle). La transcription se lance sans Docker : l'image ne
+contient pas faster-whisper.
 
 ```bash
 python -m pip install faster-whisper

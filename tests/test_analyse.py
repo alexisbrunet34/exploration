@@ -114,10 +114,14 @@ def test_rapport(donnees, tmp_path, capsys):
 
     with open(sortie / "cas.csv", encoding="utf-8-sig") as f:
         lignes = {r["id"]: r for r in csv.DictReader(f, delimiter=";")}
-    assert set(lignes) == {"c1", "c2", "c3", "c4", "t1", "t2"}
+    # Groupe test absent du CSV, comme du détail du rapport
+    assert set(lignes) == {"c1", "c2", "c3", "c4"}
     assert lignes["c2"]["type_desaccord"] == "defaut_manque"
     assert lignes["c4"]["script_brut"] == "conforme" and lignes["c4"]["vues_3d"] == "2"
     assert lignes["c1"]["accord"] == "oui"
+    # Nombres à la française pour Excel
+    assert lignes["c2"]["confiance"] == "0,9" and lignes["c2"]["duree_s"] == "2,0"
+    assert lignes["c4"]["stabilite"] == "0,67"
 
 
 def test_details_test_et_base_directe(donnees, tmp_path):
@@ -127,6 +131,8 @@ def test_details_test_et_base_directe(donnees, tmp_path):
              "--sortie", str(sortie), "--details-test"])
     page = (sortie / "analyse.html").read_text(encoding="utf-8")
     assert "<b>t1</b>" in page and "groupe test ne sont pas" not in page
+    with open(sortie / "cas.csv", encoding="utf-8-sig") as f:
+        assert {"t1", "t2"} <= {r["id"] for r in csv.DictReader(f, delimiter=";")}
 
 
 def test_compte_sans_reponse(donnees, tmp_path):
@@ -163,3 +169,87 @@ def test_transcription(donnees, tmp_path, monkeypatch):
     # Sans --transcrire, le cache est réutilisé
     aa.main(args[:-1])
     assert "il manque la face distale" in (sortie / "analyse.html").read_text(encoding="utf-8")
+
+
+
+# --- corrections de la revue ----------------------------------------------
+
+def test_reponse_sur_un_autre_scan(donnees, tmp_path):
+    """Même nom de dossier, scan différent : l'ancienne réponse ne compte pas."""
+    export, _, donnees_pi = donnees
+    chemin = export / "prive" / "decisions_jev.json"
+    data = json.loads(chemin.read_text(encoding="utf-8"))
+    for c in data["cas"]:
+        c["empreinte"] = "nouveau-scan" if c["id"] == "c2" else "meme-scan"
+    chemin.write_text(json.dumps(data), encoding="utf-8")
+    base = Base(str(donnees_pi / "validation.db"))
+    import sqlite3
+    c = sqlite3.connect(donnees_pi / "validation.db")
+    c.execute("UPDATE reponses SET cas_empreinte = 'meme-scan'")
+    c.commit()
+    c.close()
+    assert base is not None
+    sortie = tmp_path / "analyse"
+    aa.main(["--export", str(export), "--reponses", str(donnees_pi / "validation.db"),
+             "--sortie", str(sortie)])
+    page = (sortie / "analyse.html").read_text(encoding="utf-8")
+    assert "autre version du scan" in page and "<b>c2</b>" not in page
+
+
+def test_chemin_avec_caracteres_speciaux(donnees, tmp_path):
+    export, _, donnees_pi = donnees
+    dossier = tmp_path / "Cabinet #2 ?%20"
+    dossier.mkdir()
+    import shutil
+    shutil.copy(donnees_pi / "validation.db", dossier / "validation.db")
+    for suffixe in ("-wal", "-shm"):
+        if (donnees_pi / f"validation.db{suffixe}").exists():
+            shutil.copy(donnees_pi / f"validation.db{suffixe}", dossier / f"validation.db{suffixe}")
+    aa.main(["--export", str(export), "--reponses", str(dossier / "validation.db"),
+             "--sortie", str(tmp_path / "a")])
+    assert (tmp_path / "a" / "analyse.html").is_file()
+
+
+def test_transcription_robuste(donnees, tmp_path, monkeypatch, capsys):
+    """Un audio illisible n'empêche pas le rapport ; il est retenté ensuite.
+    Un autre modèle retranscrit ; un cache abîmé est ignoré."""
+    export, archive, _ = donnees
+    etat = {"casse": True, "appels": 0}
+
+    class Modele:
+        def __init__(self, nom, **kw):
+            self.nom = nom
+
+        def transcribe(self, chemin, language):
+            etat["appels"] += 1
+            if etat["casse"]:
+                raise RuntimeError("Invalid data found when processing input")
+            return [types.SimpleNamespace(text=f"texte {self.nom}")], None
+
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        types.SimpleNamespace(WhisperModel=Modele))
+    sortie = tmp_path / "analyse"
+    args = ["--export", str(export), "--reponses", str(archive),
+            "--sortie", str(sortie), "--transcrire"]
+    aa.main(args)
+    assert (sortie / "analyse.html").is_file()
+    assert "non transcrit" in capsys.readouterr().out
+
+    etat["casse"] = False
+    aa.main(args)
+    assert "« texte small »" in (sortie / "analyse.html").read_text(encoding="utf-8")
+    appels = etat["appels"]
+    aa.main(args)
+    assert etat["appels"] == appels          # en cache
+    aa.main(args + ["--modele-whisper", "medium"])
+    assert etat["appels"] == appels + 1      # autre modèle : retranscrit
+    assert "« texte medium »" in (sortie / "analyse.html").read_text(encoding="utf-8")
+
+    (sortie / "transcriptions.json").write_text("{tronqué", encoding="utf-8")
+    aa.main(args[:-1])                       # sans --transcrire : ignoré
+    assert (sortie / "analyse.html").is_file()
+
+
+def test_carte_neutre_sans_non_conforme():
+    ind = aa.indicateurs([])
+    assert "class=\"carte \"" in aa._cartes(ind)

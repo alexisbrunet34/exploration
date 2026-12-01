@@ -508,3 +508,25 @@ def test_blocage_selon_adresse_de_connexion(config):
         r = client.post("/connexion", data={"nom": "ludo", "mdp": MDP},
                         follow_redirects=False)
         assert r.status_code == attendu, hote
+
+
+# --- empreinte du scan ----------------------------------------------------
+
+def test_reponse_rattachee_au_scan(client, config):
+    """Nouveau scan sous le même nom : l'ancienne réponse ne compte plus et
+    le cas est remontré au prothésiste."""
+    lot_json = os.path.join(config.lot, "lot.json")
+    lot = json.load(open(lot_json))
+    lot["cas"][0]["empreinte"] = "scan-1"
+    json.dump(lot, open(lot_json, "w"))
+    _connecter(client)
+    _repondre(client)
+    assert client.app.state.base.reponses_valides("ludo")[0]["cas_empreinte"] == "scan-1"
+    assert "cas_a" in client.get("/api/validation").json()["reponses"]
+
+    lot["cas"][0]["empreinte"] = "scan-2"
+    json.dump(lot, open(lot_json, "w"))
+    assert client.get("/api/validation").json()["reponses"] == {}
+    # Nouvelle réponse sur le nouveau scan
+    _repondre(client, decision="conforme")
+    assert client.get("/api/validation").json()["reponses"]["cas_a"]["decision"] == "conforme"
