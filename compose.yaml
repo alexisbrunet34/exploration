@@ -40,9 +40,12 @@ services:
     environment:
       VALIDATION_COOKIE_SECURE: ${VALIDATION_COOKIE_SECURE:-1}
       VALIDATION_ENTETE_IP: ${VALIDATION_ENTETE_IP:-}
+      # Le dossier export entier est monté (pas export/site) : un nouveau
+      # lot peut remplacer l'ancien d'un coup (scripts/envoyer_lot.ps1)
+      VALIDATION_LOT: /export/site
     volumes:
-      - ./donnees:/donnees          # comptes, base des réponses
-      - ./export/site:/lot:ro       # cas exportés par le script
+      - ./donnees:/donnees          # comptes, réponses, audios, sauvegardes
+      - ./export:/export:ro         # cas exportés par le script
     ports:
       - "127.0.0.1:${VALIDATION_PORT:-8000}:8000"
 

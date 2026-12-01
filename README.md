@@ -151,8 +151,8 @@ cas. Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
-> État actuel : connexion, validation par swipe, vue 3D, commentaires
-> vocaux et mode hors ligne. Reste le déploiement sur le Raspberry Pi.
+> Mise en ligne sur le Raspberry Pi avec Tailscale Funnel, envoi des lots
+> et sauvegardes : voir [DEPLOIEMENT.md](DEPLOIEMENT.md).
 
 ### Validation
 
@@ -249,8 +249,9 @@ docker compose up -d serveur
 ```
 
 Copie ensuite le dossier `export/site` produit par `--export` (sur ton PC)
-dans `export/site` sur le Pi. Le serveur le relit à chaque requête, sans
-redémarrage.
+dans `export/site` sur le Pi, avec `scripts/envoyer_lot.ps1` (voir
+[DEPLOIEMENT.md](DEPLOIEMENT.md)). Le serveur le relit à chaque requête,
+sans redémarrage.
 
 ### three.js
 
@@ -290,6 +291,11 @@ contient que leur empreinte (scrypt avec sel). Une connexion reste valable
   `.env`, et remets-le à 1 ensuite.
 - Sauvegarde régulièrement le dossier `donnees/` : il contient les
   réponses et les commentaires vocaux du prothésiste.
+  `docker compose run --rm serveur sauvegarder` en fait une archive
+  cohérente dans `donnees/sauvegardes/` (les 14 dernières sont gardées) ;
+  `scripts/recuperer_donnees.ps1` la rapatrie sur le PC.
+- Le journal du serveur (`docker compose logs serveur`) trace les
+  connexions et les échecs, avec l'adresse du visiteur.
 
 ## Tests
 
