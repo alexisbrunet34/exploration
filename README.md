@@ -156,22 +156,22 @@ elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 > Mise en ligne sur le Raspberry Pi avec Tailscale Funnel, envoi des lots
 > et sauvegardes : voir [DEPLOIEMENT.md](DEPLOIEMENT.md).
 
-### Lots et paliers (administration)
+### Lots (administration)
 
-La validation se fait par **lots** de taille croissante, les **paliers**
-(10, 20, 30, 50 puis 100 cas). Si les stats d'un lot sont bonnes, le lot
-suivant passe au palier supérieur ; sinon on recommence au même palier.
-Découpage en récits : [docs/recits-paliers.md](docs/recits-paliers.md).
+La validation se fait par **lots**, du nombre de cas que tu veux. Si les
+stats d'un lot sont bonnes, tu peux passer à un lot plus grand ; sinon on
+recommence avec un lot de même taille. Découpage en récits :
+[docs/recits-lots.md](docs/recits-lots.md).
 
-1. Sur le PC, analyse et export d'un nouveau lot de N cas :
+1. Sur le PC, analyse et export d'un nouveau lot (autant de cas que tu
+   veux dans `cas_patient/`) :
 
    ```bash
    python controle_scan_jev.py --lot --export ./export
    ```
 
 2. Dans le navigateur, page **`/admin`** du serveur (compte
-   administrateur) : choisis le palier (le palier conseillé est
-   pré-sélectionné) et dépose `export/lot.zip`. Le lot devient le **lot
+   administrateur) : dépose `export/lot.zip`. Le lot devient le **lot
    actif** : c'est celui que Ludo voit. Un lot entamé et pas fini doit
    être abandonné explicitement (ses réponses restent en base).
 3. Ludo valide les cas. Il peut s'arrêter et reprendre quand il veut : la
@@ -182,7 +182,8 @@ Découpage en récits : [docs/recits-paliers.md](docs/recits-paliers.md).
    sur les seules réponses du lot). S'il annule ou complète ensuite une
    réponse, l'analyse est refaite. Le bouton **Lancer l'analyse** la fait à
    la demande, même sur un lot pas fini (analyse partielle).
-5. `/admin` affiche le verdict et le palier conseillé pour le lot suivant,
+5. `/admin` affiche le verdict et le conseil pour le lot suivant (plus
+   grand si les stats sont bonnes, même taille sinon),
    le rapport (`analyse.html`) et le tableau (`cas.csv`), et l'historique
    de tous les lots.
 
@@ -193,7 +194,6 @@ lot. Réglages dans `.env` (voir `.env.example`) :
 |---|---|---|
 | `VALIDATION_ADMINS` | comptes qui ont accès à `/admin` | aucun |
 | `VALIDATION_COMPTE_REFERENCE` | compte du prothésiste | `ludo` |
-| `VALIDATION_PALIERS` | tailles des lots | `10,20,30,50,100` |
 | `VALIDATION_KAPPA_MIN` | kappa minimal | `0.6` |
 | `VALIDATION_DEFAUTS_MAX` | défauts manqués tolérés | `0` |
 | `VALIDATION_ANALYSE_AUTO` | analyse à la fin d'un lot (`0` : non) | `1` |
@@ -302,7 +302,7 @@ Lance le serveur. Il redémarre tout seul avec le Pi :
 docker compose up -d serveur
 ```
 
-Envoie ensuite les lots depuis `/admin` (voir « Lots et paliers »), avec
+Envoie ensuite les lots depuis `/admin` (voir « Lots »), avec
 ton compte déclaré dans `VALIDATION_ADMINS`.
 
 ### three.js

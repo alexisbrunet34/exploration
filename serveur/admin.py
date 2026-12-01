@@ -3,7 +3,8 @@ Administration (/admin), réservée aux comptes de VALIDATION_ADMINS :
 
 - état du lot actif et avancement du prothésiste ;
 - envoi d'un nouveau lot (archive export/lot.zip produite sur le PC) ;
-- analyse de l'accord prothésiste / script, verdict et palier suivant ;
+- analyse de l'accord prothésiste / script, verdict et conseil pour le
+  lot suivant (la taille des lots est libre) ;
 - historique des lots.
 """
 
@@ -19,7 +20,7 @@ from fastapi import Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 
-from .lots import ArchiveInvalide, importer_archive, palier_conseille
+from .lots import ArchiveInvalide, conseil, importer_archive
 
 journal = logging.getLogger("validation")
 
@@ -131,7 +132,7 @@ def _liens_rapport(lot, dossier) -> str:
 def page_admin(config, base, lots, compte: str) -> HTMLResponse:
     tous = base.lots()
     actif = tous[0] if tous else None
-    palier, raison = palier_conseille(list(config.paliers), tous)
+    texte_conseil = conseil(tous)
     criteres = (f"défauts manqués ≤ {config.defauts_max} et kappa ≥ "
                 f"{_num(config.kappa_min)}")
 
@@ -154,10 +155,10 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
                        f" <span class='muted'>(analyse partielle : {r.get('faits')} cas "
                        f"sur {r.get('nb_cas')})</span>")
             if v["bon"]:
-                texte = "<b>Stats bonnes</b> : on peut passer au palier suivant."
+                texte = "<b>Stats bonnes</b> : tu peux passer à un lot plus grand."
             else:
                 texte = ("<b>Stats insuffisantes</b> : " + _e(" ; ".join(v["raisons"]))
-                         + ". On recommence au même palier.")
+                         + f". Recommence avec un lot de {actif['nb_cas']} cas.")
             verdict = f"""<div class='verdict {"bon" if v["bon"] else "mauvais"}'>
   {texte}{partiel}</div>
 <div class='chiffres'>
@@ -178,7 +179,7 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
                   "<span class='muted petit'>Lot envoyé avant l'administration : "
                   "analyse sur le PC (analyse_accord.py).</span>")
         bloc_actif = f"""
-<p>Lot n° <b>{actif['numero']}</b> · palier <b>{_e(actif['palier'] or '—')}</b> ·
+<p>Lot n° <b>{actif['numero']}</b> · <b>{av['nb_cas']}</b> cas ·
   envoyé le {_date(actif['cree_le'])} ·
   <span class='badge'>{_e(STATUTS.get(actif['statut'], actif['statut']))}</span></p>
 <p>{_e(config.compte_reference.capitalize())} : <b>{av['faits']} / {av['nb_cas']}</b> cas
@@ -189,19 +190,15 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
   <span class='muted petit'>{_e(analyse)}</span></div>"""
 
     # --- envoi ----------------------------------------------------------------------
-    options = sorted(set(config.paliers) | {palier})
-    choix = "".join(f"<option value='{p}'{' selected' if p == palier else ''}>"
-                    f"{p} cas</option>" for p in options)
     abandon = (f"""<label class='case'><input type='checkbox' id='remplacer'>
   Abandonner le lot n° {actif['numero']} en cours ({lots.avancement(actif)['faits']} cas déjà
   jugés : ses réponses restent en base)</label>""" if entame else "")
     bloc_envoi = f"""
-<p>Palier conseillé : <b>{palier} cas</b> <span class='muted'>({_e(raison)})</span></p>
+<p id='conseil'>{_e(texte_conseil)}</p>
 <form id='envoi' data-entame='{1 if entame else 0}'>
-  <label for='palier'>Palier de ce lot</label>
-  <select id='palier'>{choix}</select>
   <label for='archive'>Archive <code>export/lot.zip</code> produite par
-    <code>controle_scan_jev.py --lot --export ./export</code></label>
+    <code>controle_scan_jev.py --lot --export ./export</code>, avec le
+    nombre de cas que tu veux</label>
   <input id='archive' type='file' accept='.zip,application/zip' required>
   {abandon}
   <div class='actions'><button type='submit' id='envoyer'>Envoyer le lot</button></div>
@@ -216,14 +213,14 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
         av = lots.avancement(lot)
         lignes.append(
             f"<tr><td>{lot['numero']}</td><td>{_date(lot['cree_le'])}</td>"
-            f"<td>{_e(lot['palier'] or '—')}</td><td>{av['faits']} / {av['nb_cas']}</td>"
+            f"<td>{av['faits']} / {av['nb_cas']}</td>"
             f"<td>{_e(STATUTS.get(lot['statut'], lot['statut']))}</td>"
             f"<td>{_pct(r.get('accord'))}</td><td>{_num(r.get('kappa'))}</td>"
             f"<td>{_e(r.get('defauts_manques', '—'))}</td><td>{_badge_verdict(lot)}</td>"
             f"<td>{_e(lot['meta'].get('version_prompt') or '—')}</td>"
             f"<td>{_liens_rapport(lot, lots.dossier_analyse(lot['numero']))}</td></tr>")
     historique = (f"""<div class='tableau'><table>
-<tr><th>Lot</th><th>Envoyé le</th><th>Palier</th><th>Jugés</th><th>Statut</th>
+<tr><th>Lot</th><th>Envoyé le</th><th>Jugés</th><th>Statut</th>
 <th>Accord</th><th>Kappa</th><th>Défauts manqués</th><th>Verdict</th><th>Prompt</th><th></th></tr>
 {''.join(lignes)}</table></div>""" if lignes else "<p class='muted'>Aucun lot.</p>")
 
@@ -236,8 +233,8 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
 <section class='card'><h2>Lot actif</h2>{bloc_actif}</section>
 <section class='card'><h2>Envoyer un nouveau lot</h2>{bloc_envoi}</section>
 <section class='card'><h2>Historique</h2>{historique}
-<p class='muted petit'>Stats bonnes : {_e(criteres)}, sur tous les cas du lot. Paliers :
-{_e(', '.join(map(str, config.paliers)))}. L'analyse se lance d'elle-même quand
+<p class='muted petit'>Stats bonnes : {_e(criteres)}, sur tous les cas du lot.
+L'analyse se lance d'elle-même quand
 {_e(config.compte_reference)} a jugé tous les cas du lot, et se refait s'il modifie
 ensuite une réponse.</p></section>"""
     return HTMLResponse(
@@ -257,15 +254,15 @@ def installer_admin(app, config, base, lots):
     @app.get("/admin/api/etat")
     def etat():
         tous = base.lots()
-        palier, raison = palier_conseille(list(config.paliers), tous)
-        return {"palier_conseille": palier, "raison": raison,
+        return {"conseil": conseil(tous),
                 "lots": [lot | {"avancement": lots.avancement(lot)} for lot in tous]}
 
     @app.post("/admin/lots")
-    async def envoyer_lot(request: Request, palier: int, remplacer: bool = False):
-        """Nouveau lot : corps brut = archive export/lot.zip."""
-        if palier < 1 or palier > 100_000:
-            return JSONResponse({"erreur": "palier invalide"}, status_code=422)
+    async def envoyer_lot(request: Request, remplacer: bool = False):
+        """
+        Nouveau lot : corps brut = archive export/lot.zip, avec autant de
+        cas qu'on veut.
+        """
         type_ = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if type_ not in TYPES_ZIP:
             return JSONResponse({"erreur": "archive .zip attendue"}, status_code=415)
@@ -304,7 +301,7 @@ def installer_admin(app, config, base, lots):
                 if dest.exists():          # reste d'un envoi interrompu
                     shutil.rmtree(dest)
                 os.replace(tmp_dir, dest)
-                base.creer_lot(numero, palier, info["nb_cas"], f"lots/{numero}/site",
+                base.creer_lot(numero, None, info["nb_cas"], f"lots/{numero}/site",
                                f"lots/{numero}/prive",
                                {k: info[k] for k in ("date_export", "version_prompt",
                                                      "seuil_confiance",
@@ -314,16 +311,13 @@ def installer_admin(app, config, base, lots):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
         avertissements = []
-        if info["nb_cas"] != palier:
-            avertissements.append(f"le lot contient {info['nb_cas']} cas pour un "
-                                  f"palier de {palier}")
         if info["nb_erreurs_export"]:
             avertissements.append(f"{info['nb_erreurs_export']} cas en erreur à "
                                   "l'export ne sont pas dans le lot")
         if actif and actif["statut"] == "en_cours":
             avertissements.append(f"le lot n° {actif['numero']} est abandonné")
-        journal.info("lot n° %s envoyé par « %s » : %s cas, palier %s", numero,
-                     request.state.compte, info["nb_cas"], palier)
+        journal.info("lot n° %s envoyé par « %s » : %s cas", numero,
+                     request.state.compte, info["nb_cas"])
         return {"numero": numero, "nb_cas": info["nb_cas"],
                 "avertissements": avertissements}
 

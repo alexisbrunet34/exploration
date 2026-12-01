@@ -160,8 +160,8 @@ python controle_scan_jev.py --lot --export ./export
 ```
 
 Ouvre ensuite `https://<nom-du-pi>.<ton-tailnet>.ts.net:8443/admin`,
-connecte-toi avec ton compte (déclaré dans `VALIDATION_ADMINS`), choisis
-le palier et dépose `export\lot.zip`. Le lot est en ligne aussitôt ;
+connecte-toi avec ton compte (déclaré dans `VALIDATION_ADMINS`) et
+dépose `export\lot.zip` (le nombre de cas est libre). Le lot est en ligne aussitôt ;
 Ludo le voit en rechargeant sa page. L'analyse de ses réponses se lance
 d'elle-même quand il a fini, et le verdict s'affiche dans `/admin`.
 

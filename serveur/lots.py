@@ -1,8 +1,9 @@
 """
 Lots de cas : import d'une archive envoyée depuis l'administration,
-analyse de l'accord prothésiste / script, paliers.
+analyse de l'accord prothésiste / script, conseil pour le lot suivant.
 
-Un lot = une session de validation. Fichiers dans DONNEES/lots/<numéro>/ :
+Un lot = une session de validation, d'autant de cas que l'archive
+envoyée en contient. Fichiers dans DONNEES/lots/<numéro>/ :
 
     site/       lot.json et cas/ : servis au prothésiste
     prive/      decisions_jev.json : jamais servis, lus par l'analyse
@@ -110,39 +111,30 @@ def importer_archive(chemin_zip: str, destination: Path, taille_max: int) -> dic
 
 
 # ============================================================
-# PALIERS
+# CONSEIL POUR LE LOT SUIVANT
 # ============================================================
 
-def palier_suivant(paliers: list, palier, bon: bool) -> int:
-    """Palier supérieur si les stats sont bonnes, même palier sinon."""
-    if palier is None:
-        return paliers[0]
-    if not bon:
-        return palier
-    plus_grands = [p for p in paliers if p > palier]
-    return plus_grands[0] if plus_grands else palier
-
-
-def palier_conseille(paliers: list, lots: list):
+def conseil(lots: list) -> str:
     """
-    (palier, explication) pour le prochain lot, d'après le dernier lot
-    non abandonné (lots : du plus récent au plus ancien).
+    Conseil pour le prochain lot, d'après le dernier lot non abandonné
+    (lots : du plus récent au plus ancien). La taille des lots est libre :
+    stats bonnes, on peut en envoyer un plus grand ; insuffisantes, on
+    recommence avec un lot de même taille.
     """
     for lot in lots:
         if lot["statut"] == "abandonne":
             continue
+        n, taille = lot["numero"], lot["nb_cas"]
         r = lot.get("resultat") or {}
         verdict = r.get("verdict")
         if lot["statut"] == "termine" and verdict and r.get("complet"):
-            suivant = palier_suivant(paliers, lot["palier"], verdict["bon"])
             if verdict["bon"]:
-                return suivant, (f"stats bonnes sur le lot n° {lot['numero']} : "
-                                 f"palier {suivant}")
-            return suivant, (f"stats insuffisantes sur le lot n° {lot['numero']} : "
-                             f"on recommence à {suivant}")
-        palier = lot["palier"] or paliers[0]
-        return palier, f"le lot n° {lot['numero']} n'est pas encore analysé"
-    return paliers[0], "premier lot"
+                return (f"Stats bonnes sur le lot n° {n} ({taille} cas) : "
+                        "tu peux passer à un lot plus grand.")
+            return (f"Stats insuffisantes sur le lot n° {n} : recommence avec "
+                    f"un lot de {taille} cas.")
+        return f"Le lot n° {n} ({taille} cas) n'est pas encore analysé."
+    return "Premier lot : le nombre de cas est libre."
 
 
 # ============================================================

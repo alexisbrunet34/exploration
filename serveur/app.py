@@ -113,9 +113,7 @@ class Config:
     admins: tuple = ()
     # Compte dont les réponses servent de référence (le prothésiste)
     compte_reference: str = "ludo"
-    # Tailles successives des lots
-    paliers: tuple = (10, 20, 30, 50, 100)
-    # Stats suffisantes pour passer au palier suivant
+    # Stats suffisantes pour passer à un lot plus grand
     kappa_min: float = 0.6
     defauts_max: int = 0
     # Analyse lancée dès que le prothésiste a jugé tous les cas du lot
@@ -137,8 +135,6 @@ class Config:
             admins=liste(e.get("VALIDATION_ADMINS", "")),
             compte_reference=e.get("VALIDATION_COMPTE_REFERENCE",
                                    cls.compte_reference).strip().lower(),
-            paliers=tuple(sorted({int(x) for x in liste(e["VALIDATION_PALIERS"])}))
-            if e.get("VALIDATION_PALIERS") else cls.paliers,
             kappa_min=float(e.get("VALIDATION_KAPPA_MIN", cls.kappa_min)),
             defauts_max=int(e.get("VALIDATION_DEFAUTS_MAX", cls.defauts_max)),
             analyse_auto=e.get("VALIDATION_ANALYSE_AUTO", "1") != "0",

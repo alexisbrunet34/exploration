@@ -1,26 +1,29 @@
-# Validation par paliers : découpage en récits
+# Validation par lots : découpage en récits
 
 ## Le workflow visé
 
-Les scans sont validés par **lots** de taille croissante, les **paliers** :
-10, 20, 30, 50 puis 100 cas. À la fin de chaque lot, on compare les
-réponses de Ludo à celles du script :
+Les scans sont validés par **lots**, du nombre de cas que l'on veut
+(par exemple 10, puis 20, 30, 50, 100...). À la fin de chaque lot, on
+compare les réponses de Ludo à celles du script :
 
-- **stats bonnes** : le lot suivant passe au palier supérieur ;
-- **stats insuffisantes** : on recommence au même palier (après
-  ajustement du prompt), avec un nouveau lot de même taille.
+- **stats bonnes** : on peut passer à un lot plus grand ;
+- **stats insuffisantes** : on recommence (après ajustement du prompt)
+  avec un nouveau lot de même taille.
+
+La taille n'est jamais imposée : c'est le nombre de cas de l'archive
+envoyée.
 
 ```
  PC (Alexis)                         Pi (serveur)                    Téléphone (Ludo)
  ───────────                         ────────────                    ────────────────
  controle_scan_jev.py --export
-   └─ export/lot.zip ──── upload ──▶ /admin : nouveau lot (palier N)
+   └─ export/lot.zip ──── upload ──▶ /admin : nouveau lot (N cas)  
                                        lot actif ─────────────────▶ valide les cas
                                                                      (reprise possible)
                                        dernier cas jugé
                                        └─ analyse automatique
  /admin : rapport, verdict ◀──────── analyse.html, cas.csv
-          palier suivant conseillé
+          conseil pour le lot suivant
 ```
 
 ## Récits
@@ -28,10 +31,10 @@ réponses de Ludo à celles du script :
 ### R1 — Le serveur gère des lots successifs
 
 *En tant qu'Alexis, je veux que chaque session d'analyse de Ludo soit un
-lot distinct, pour que les réponses d'un palier ne se mélangent pas avec
+lot distinct, pour que les réponses d'un lot ne se mélangent pas avec
 celles du suivant.*
 
-- Table `lots` (numéro, palier, nombre de cas, statut, dates, résultat).
+- Table `lots` (numéro, nombre de cas, statut, dates, résultat).
 - Chaque réponse est rattachée à un lot ; une réponse ne remplace que la
   réponse au même cas **du même lot**.
 - Un seul lot est **actif** : c'est celui que Ludo voit.
@@ -62,7 +65,7 @@ Ajouts :
 administrateurs, qui montre l'état des lots.*
 
 - Comptes administrateurs : `VALIDATION_ADMINS=alexis` dans `.env`.
-- Page `/admin` : lot actif (palier, progression de Ludo, statut),
+- Page `/admin` : lot actif (nombre de cas, progression de Ludo, statut),
   historique des lots avec leurs indicateurs et verdicts.
 - Ludo (non administrateur) reçoit 403 sur `/admin`.
 
@@ -73,11 +76,10 @@ lot que Ludo doit valider, sans SSH.*
 
 - `controle_scan_jev.py --export` produit aussi `export/lot.zip`
   (`site/` + `prive/`).
-- Formulaire d'envoi dans `/admin` : choix du palier (pré-rempli avec le
-  palier conseillé), barre de progression.
+- Formulaire d'envoi dans `/admin`, barre de progression. Nombre de cas
+  libre.
 - Contrôles : archive valide (lot.json, decisions_jev.json, chemins sûrs),
-  taille maximale, avertissement si le nombre de cas ne correspond pas au
-  palier.
+  taille maximale du fichier.
 - Le nouveau lot devient actif. S'il y a un lot entamé et pas fini, il
   faut confirmer son abandon.
 
@@ -97,17 +99,16 @@ lot, sans rien lancer à la main, et pouvoir la relancer.*
   `/admin`. La transcription des commentaires vocaux reste sur le PC
   (`analyse_accord.py --transcrire`).
 
-### R6 — Verdict et palier suivant
+### R6 — Verdict et conseil pour le lot suivant
 
-*En tant qu'Alexis, je veux savoir si les stats sont bonnes et quel
-palier lancer ensuite.*
+*En tant qu'Alexis, je veux savoir si les stats sont bonnes et s'il faut
+grandir ou recommencer.*
 
 - Critères (réglables dans `.env`) : **aucun défaut manqué** et
   **kappa ≥ 0,6** par défaut.
-- Verdict affiché pour chaque lot analysé ; palier conseillé pour le lot
-  suivant : palier supérieur si le verdict est bon, même palier sinon.
-  Au-delà de 100, on reste à 100.
-- Paliers réglables (`VALIDATION_PALIERS=10,20,30,50,100`).
+- Verdict affiché pour chaque lot analysé, et conseil pour le suivant :
+  lot plus grand si le verdict est bon, lot de même taille sinon. La
+  taille reste au choix d'Alexis.
 
 ## Hors périmètre (pour plus tard)
 

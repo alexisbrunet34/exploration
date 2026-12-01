@@ -1,4 +1,4 @@
-"""Tests des lots : administration, envoi, reprise, analyse, paliers."""
+"""Tests des lots : administration, envoi, reprise, analyse, conseil."""
 
 import io
 import json
@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from serveur.app import Config, create_app
 from serveur.comptes import Comptes
-from serveur.lots import palier_conseille, palier_suivant
+from serveur.lots import conseil
 
 MDP = "tortue-violette-escalier"
 
@@ -68,8 +68,8 @@ def ludo(config, admin):
     return _client(config, "ludo")
 
 
-def envoyer(client, data, palier=10, **params):
-    q = "&".join([f"palier={palier}"] + [f"{k}={v}" for k, v in params.items()])
+def envoyer(client, data, **params):
+    q = "&".join(f"{k}={v}" for k, v in params.items())
     return client.post(f"/admin/lots?{q}", content=data,
                        headers={"Content-Type": "application/zip"})
 
@@ -91,13 +91,13 @@ def test_admin_reserve(ludo, admin):
     assert envoyer(ludo, archive(LOT_A)).status_code == 403
     r = admin.get("/admin")
     assert r.status_code == 200 and "Aucun lot" in r.text
-    assert "Palier conseillé : <b>10 cas</b>" in r.text
+    assert "le nombre de cas est libre" in r.text and "palier" not in r.text.lower()
     assert ludo.get("/api/moi").json() == {"compte": "ludo", "admin": False}
     assert admin.get("/api/moi").json()["admin"] is True
 
 
 def test_origine_verifiee(admin):
-    r = admin.post("/admin/lots?palier=10", content=archive(LOT_A),
+    r = admin.post("/admin/lots", content=archive(LOT_A),
                    headers={"Content-Type": "application/zip",
                             "Origin": "https://ailleurs.example"})
     assert r.status_code == 403
@@ -119,10 +119,10 @@ def test_archive_refusee(admin, config, donnees, attendu):
 
 
 def test_envoi_et_fichiers_servis(admin, ludo):
-    r = envoyer(admin, archive(LOT_A), palier=10)
+    r = envoyer(admin, archive(LOT_A))
     assert r.status_code == 200
     assert r.json()["numero"] == 1 and r.json()["nb_cas"] == 3
-    assert "3 cas pour un palier de 10" in r.json()["avertissements"][0]
+    assert r.json()["avertissements"] == []
 
     etat = ludo.get("/api/validation").json()
     assert etat["lot"]["numero"] == 1
@@ -200,7 +200,7 @@ def test_migration_ancien_lot(tmp_path):
 # --- analyse ---------------------------------------------------------------
 
 def test_analyse_automatique(admin, ludo):
-    envoyer(admin, archive(LOT_A), palier=3)
+    envoyer(admin, archive(LOT_A))
     base = admin.app.state.base
     repondre(ludo, "a1", "conforme")
     repondre(ludo, "a2", "non_conforme")
@@ -217,7 +217,7 @@ def test_analyse_automatique(admin, ludo):
     assert r["defauts_manques"] == 0 and r["verdict"]["bon"]
 
     page = admin.get("/admin").text
-    assert "Stats bonnes" in page and "Palier conseillé : <b>10 cas</b>" in page
+    assert "Stats bonnes" in page and "passer à un lot plus grand" in page
     rapport = admin.get("/admin/lots/1/analyse.html")
     assert rapport.status_code == 200 and "Accord entre le prothésiste" in rapport.text
     assert "img-src data:" in rapport.headers["content-security-policy"]
@@ -236,7 +236,7 @@ def test_analyse_automatique(admin, ludo):
     assert not lot["resultat"]["verdict"]["bon"]
     assert "kappa 0,40 < 0,60" in lot["resultat"]["verdict"]["raisons"][0]
     page = admin.get("/admin").text
-    assert "Stats insuffisantes" in page and "Palier conseillé : <b>3 cas</b>" in page
+    assert "Stats insuffisantes" in page and "recommence avec un lot de 3 cas" in page
 
     # Un motif ajouté après coup relance l'analyse
     avant = base.lot(1)["analyse_le"]
@@ -270,34 +270,36 @@ def test_analyse_auto_desactivee(tmp_path):
     assert lot["statut"] == "termine" and lot["analyse_le"] is None
 
 
-# --- paliers ---------------------------------------------------------------
+# --- taille libre et conseil ----------------------------------------------
 
-def test_paliers():
-    p = [10, 20, 30, 50, 100]
-    assert palier_suivant(p, 10, True) == 20
-    assert palier_suivant(p, 50, True) == 100
-    assert palier_suivant(p, 100, True) == 100
-    assert palier_suivant(p, 20, False) == 20
-    assert palier_suivant(p, 15, True) == 20
-    assert palier_suivant(p, None, True) == 10
+def test_taille_libre(admin, ludo):
+    """N'importe quel nombre de cas : 1, 7, 250..."""
+    for n in (1, 7, 250):
+        cas = {f"c{i}": "NON_CONFORME" for i in range(n)}
+        r = envoyer(admin, archive(cas), remplacer=1)
+        assert r.status_code == 200 and r.json()["nb_cas"] == n
+        assert len(ludo.get("/api/validation").json()["lot"]["cas"]) == n
 
-    def lot(n, palier, statut, bon=None, complet=True):
+
+def test_conseil():
+    def lot(n, taille, statut, bon=None, complet=True):
         r = None if bon is None else {"complet": complet, "verdict": {"bon": bon}}
-        return {"numero": n, "palier": palier, "statut": statut, "resultat": r}
+        return {"numero": n, "nb_cas": taille, "statut": statut, "resultat": r}
 
-    assert palier_conseille(p, [])[0] == 10
-    assert palier_conseille(p, [lot(1, 10, "termine", True)])[0] == 20
-    assert palier_conseille(p, [lot(2, 20, "termine", False), lot(1, 10, "termine", True)])[0] == 20
+    assert "libre" in conseil([])
+    assert "lot plus grand" in conseil([lot(1, 12, "termine", True)])
+    assert "lot de 25 cas" in conseil([lot(2, 25, "termine", False),
+                                       lot(1, 12, "termine", True)])
     # Un lot abandonné ne compte pas
-    assert palier_conseille(p, [lot(3, 30, "abandonne"), lot(2, 20, "termine", True)])[0] == 30
-    assert palier_conseille(p, [lot(2, 20, "en_cours")])[0] == 20
-    assert palier_conseille(p, [lot(2, 20, "termine", True, complet=False)])[0] == 20
+    assert "lot plus grand" in conseil([lot(3, 40, "abandonne"),
+                                        lot(2, 25, "termine", True)])
+    assert "pas encore analysé" in conseil([lot(2, 25, "en_cours")])
+    assert "pas encore analysé" in conseil([lot(2, 25, "termine", True, complet=False)])
 
 
 def test_config_depuis_env(monkeypatch):
     monkeypatch.setenv("VALIDATION_ADMINS", "Alexis, bob")
-    monkeypatch.setenv("VALIDATION_PALIERS", "20,10,40")
     monkeypatch.setenv("VALIDATION_KAPPA_MIN", "0.7")
     c = Config.depuis_env()
-    assert c.admins == ("alexis", "bob") and c.paliers == (10, 20, 40)
+    assert c.admins == ("alexis", "bob")
     assert c.kappa_min == 0.7 and c.defauts_max == 0 and c.analyse_auto

@@ -27,7 +27,6 @@
       return afficher("Un lot est en cours : coche la case pour l'abandonner.", true);
     }
     const params = new URLSearchParams({
-      palier: $("palier").value,
       remplacer: remplacer && remplacer.checked ? "1" : "0",
     });
 

@@ -61,11 +61,11 @@ CREATE TABLE IF NOT EXISTS audios (
 CREATE INDEX IF NOT EXISTS audios_reponse ON audios (reponse_id);
 
 -- Lots de cas envoyés depuis l'administration, un par session de
--- validation (paliers de 10, 20, 30... cas). Le lot de plus grand numéro
+-- validation (taille libre). Le lot de plus grand numéro
 -- est le lot actif, celui que le prothésiste voit.
 CREATE TABLE IF NOT EXISTS lots (
     numero      INTEGER PRIMARY KEY,
-    palier      INTEGER,
+    palier      INTEGER,            -- inutilisé (taille libre : nb_cas)
     nb_cas      INTEGER NOT NULL,
     site        TEXT NOT NULL,      -- dossier servi (lot.json, cas/)
     prive       TEXT,               -- décisions du script, jamais servies
