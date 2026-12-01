@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f7f9">
+  <title>Validation des scans</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="barre">
+    <div class="progression">
+      <span id="compteur" class="compteur">…</span>
+      <div class="jauge" aria-hidden="true"><div id="jauge-remplie"></div></div>
+    </div>
+    <button id="btn-aide" class="icone" type="button" aria-label="Aide">?</button>
+    <form method="post" action="/deconnexion">
+      <button class="icone" type="submit" aria-label="Se déconnecter" title="Se déconnecter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/></svg>
+      </button>
+    </form>
+  </header>
+
+  <main id="scene" class="scene">
+    <div id="fantome" class="carte fantome" aria-hidden="true"></div>
+    <article id="carte" class="carte" hidden>
+      <div class="image-zone">
+        <img id="vue" alt="" draggable="false">
+        <span class="tampon tampon-conforme">Conforme</span>
+        <span class="tampon tampon-non-conforme">Non conforme</span>
+        <span class="tampon tampon-impossible">Impossible à juger</span>
+        <button id="btn-zoom" class="btn-zoom" type="button" aria-label="Agrandir la vue">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        </button>
+      </div>
+      <div class="legende">
+        <strong id="cas-nom"></strong>
+        <span id="vue-description"></span>
+      </div>
+      <div id="vignettes" class="vignettes" role="tablist" aria-label="Vues du cas"></div>
+    </article>
+    <section id="message" class="message" hidden></section>
+  </main>
+
+  <footer id="actions" class="actions">
+    <button class="action non-conforme" type="button" data-decision="non_conforme">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      <span>Non conforme</span>
+    </button>
+    <button class="action impossible" type="button" data-decision="impossible">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.5"/></svg>
+      <span>Impossible</span>
+    </button>
+    <button class="action conforme" type="button" data-decision="conforme">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      <span>Conforme</span>
+    </button>
+  </footer>
+
+  <!-- Motifs, après une décision -->
+  <div id="feuille-fond" class="feuille-fond" hidden></div>
+  <section id="feuille" class="feuille" role="dialog" aria-modal="true" aria-labelledby="feuille-titre" hidden>
+    <div class="poignee" aria-hidden="true"></div>
+    <h2 id="feuille-titre"></h2>
+    <p id="feuille-sous-titre" class="discret"></p>
+    <div id="motifs" class="motifs"></div>
+    <label for="commentaire" class="discret">Commentaire (facultatif)</label>
+    <textarea id="commentaire" rows="2" maxlength="2000"></textarea>
+    <div class="feuille-boutons">
+      <button id="feuille-passer" type="button" class="secondaire">Passer</button>
+      <button id="feuille-ok" type="button" class="principal">Enregistrer</button>
+    </div>
+    <button id="feuille-annuler" type="button" class="lien">Annuler cette réponse</button>
+  </section>
+
+  <!-- Confirmation avec annulation -->
+  <div id="toast" class="toast" role="status" hidden>
+    <span id="toast-texte"></span>
+    <button id="toast-remarque" type="button" class="lien">Remarque</button>
+    <button id="toast-annuler" type="button" class="lien">Annuler</button>
+  </div>
+
+  <!-- Vue agrandie -->
+  <div id="zoom" class="zoom" role="dialog" aria-modal="true" aria-label="Vue agrandie" hidden>
+    <img id="zoom-img" alt="" draggable="false">
+    <div class="zoom-barre">
+      <span id="zoom-titre"></span>
+      <button id="zoom-fermer" type="button" class="icone clair" aria-label="Fermer">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Aide -->
+  <div id="aide" class="aide" role="dialog" aria-modal="true" aria-labelledby="aide-titre" hidden>
+    <div class="aide-carte">
+      <h2 id="aide-titre">Comment ça marche</h2>
+      <ul>
+        <li><span class="fleche conforme">→</span><span>Glisse à droite : <strong>conforme</strong></span></li>
+        <li><span class="fleche non-conforme">←</span><span>Glisse à gauche : <strong>non conforme</strong></span></li>
+        <li><span class="fleche impossible">↑</span><span>Glisse vers le haut : <strong>impossible à juger</strong> sur ces images</span></li>
+      </ul>
+      <p>Les boutons du bas font la même chose. Touche une vignette pour changer de vue, et l'image pour l'agrandir.</p>
+      <p>Après chaque réponse, tu as quelques secondes pour l'annuler.</p>
+      <button id="aide-ok" type="button" class="principal">C'est parti</button>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,640 @@
+"use strict";
+
+// ============================================================
+// Page de validation : un cas par carte, une décision par geste.
+//   droite : conforme      gauche : non conforme
+//   haut   : impossible à juger sur ces images
+// ============================================================
+
+const $ = (id) => document.getElementById(id);
+
+const etat = {
+  compte: null,
+  lot: null,
+  cas: [],            // cas du lot, dans l'ordre de présentation
+  reponses: {},       // cas_id -> { id, decision }
+  decisions: {},
+  motifs: {},
+  courant: null,      // cas affiché et mesures associées
+  prioritaire: null,  // cas à remontrer en premier (après une annulation)
+  derniere: null,     // dernière réponse, pour l'annulation
+  occupe: false,
+};
+
+const TAMPONS = {
+  conforme: ".tampon-conforme",
+  non_conforme: ".tampon-non-conforme",
+  impossible: ".tampon-impossible",
+};
+
+// ------------------------------------------------------------
+// Échanges avec le serveur
+// ------------------------------------------------------------
+
+async function api(methode, url, corps) {
+  const options = { method: methode, credentials: "same-origin", headers: {} };
+  if (corps !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(corps);
+  }
+  const r = await fetch(url, options);
+  if (r.status === 401) {
+    location.href = "/connexion?suite=/";
+    throw new Error("déconnecté");
+  }
+  if (!r.ok) throw new Error(`Erreur ${r.status}`);
+  return r.json();
+}
+
+const urlLot = (fichier, cas) => `/lot/cas/${encodeURIComponent(cas.id)}/${fichier}`;
+
+// ------------------------------------------------------------
+// Démarrage
+// ------------------------------------------------------------
+
+async function demarrer() {
+  let data;
+  try {
+    data = await api("GET", "/api/validation");
+  } catch (e) {
+    afficherMessage("Connexion impossible", "Vérifie ton réseau puis recharge la page.");
+    return;
+  }
+  Object.assign(etat, {
+    compte: data.compte,
+    lot: data.lot,
+    cas: (data.lot && data.lot.cas) || [],
+    reponses: data.reponses || {},
+    decisions: data.decisions,
+    motifs: data.motifs,
+  });
+  installerGestes();
+  installerBoutons();
+  afficherSuivant();
+  if (!lireStockage("aide-vue")) ouvrirAide();
+}
+
+function prochainCas() {
+  const libre = (c) => !etat.reponses[c.id];
+  if (etat.prioritaire) {
+    const p = etat.cas.find((c) => c.id === etat.prioritaire && libre(c));
+    etat.prioritaire = null;
+    if (p) return p;
+  }
+  return etat.cas.find(libre) || null;
+}
+
+function majProgression() {
+  const total = etat.cas.length;
+  const faits = etat.cas.filter((c) => etat.reponses[c.id]).length;
+  $("compteur").textContent = total ? `${faits} / ${total} cas` : "";
+  $("jauge-remplie").style.width = total ? `${(100 * faits) / total}%` : "0";
+}
+
+// ------------------------------------------------------------
+// Affichage d'un cas
+// ------------------------------------------------------------
+
+function afficherSuivant(depuis) {
+  majProgression();
+  const cas = prochainCas();
+  if (!etat.cas.length) {
+    afficherMessage("Aucun cas à valider",
+      "Il n'y a pas encore de cas sur le serveur. Reviens plus tard.");
+    return;
+  }
+  if (!cas) {
+    afficherFin();
+    return;
+  }
+  afficherCas(cas, depuis);
+  prechargerSuivant(cas);
+}
+
+function afficherCas(cas, depuis) {
+  $("message").hidden = true;
+  $("fantome").hidden = false;
+  $("actions").hidden = false;
+  const carte = $("carte");
+  carte.hidden = false;
+  carte.className = "carte";
+  carte.style.transform = depuis || "";
+  carte.style.opacity = "";
+  document.querySelectorAll(".tampon").forEach((t) => (t.style.opacity = 0));
+
+  etat.courant = {
+    cas,
+    vue: 0,
+    vuesVues: new Set(),
+    zooms: 0,
+    cumul: 0,
+    debut: document.hidden ? null : performance.now(),
+  };
+
+  const index = etat.cas.indexOf(cas) + 1;
+  $("cas-nom").textContent = `Cas ${index}`;
+  $("cas-nom").title = cas.id;
+
+  const vignettes = $("vignettes");
+  vignettes.replaceChildren();
+  cas.vues.forEach((vue, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "vignette";
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-label", vue.description);
+    const img = document.createElement("img");
+    img.src = urlLot(vue.fichier, cas);
+    img.alt = "";
+    img.loading = "lazy";
+    b.append(img);
+    b.addEventListener("click", () => choisirVue(i));
+    vignettes.append(b);
+  });
+  choisirVue(0);
+
+  if (depuis) {
+    // Retour animé (annulation) depuis le bord de l'écran
+    void carte.offsetWidth;  // applique la position de départ avant l'animation
+    carte.classList.add("retour");
+    carte.style.transform = "";
+  } else {
+    carte.classList.add("entree");
+  }
+}
+
+function choisirVue(i) {
+  const c = etat.courant;
+  const vue = c.cas.vues[i];
+  if (!vue) return;
+  c.vue = i;
+  c.vuesVues.add(vue.nom);
+  $("vue").src = urlLot(vue.fichier, c.cas);
+  $("vue").alt = vue.description;
+  $("vue-description").textContent = vue.description;
+  [...$("vignettes").children].forEach((b, k) =>
+    b.setAttribute("aria-selected", String(k === i)));
+  const active = $("vignettes").children[i];
+  if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function prechargerSuivant(courant) {
+  const suivant = etat.cas.find((c) => c !== courant && !etat.reponses[c.id]);
+  if (!suivant) return;
+  suivant.vues.forEach((v) => { new Image().src = urlLot(v.fichier, suivant); });
+}
+
+// Temps passé sur le cas, sans compter les moments où l'appli est en fond
+document.addEventListener("visibilitychange", () => {
+  const c = etat.courant;
+  if (!c) return;
+  if (document.hidden) {
+    if (c.debut !== null) c.cumul += performance.now() - c.debut;
+    c.debut = null;
+  } else if (c.debut === null) {
+    c.debut = performance.now();
+  }
+});
+
+function dureeCourante() {
+  const c = etat.courant;
+  return Math.round(c.cumul + (c.debut !== null ? performance.now() - c.debut : 0));
+}
+
+// ------------------------------------------------------------
+// Décision
+// ------------------------------------------------------------
+
+function sortieVers(decision, dx = 0, dy = 0) {
+  const w = window.innerWidth, h = window.innerHeight;
+  if (decision === "conforme") return `translate(${w * 1.5}px, ${dy}px) rotate(30deg)`;
+  if (decision === "non_conforme") return `translate(${-w * 1.5}px, ${dy}px) rotate(-30deg)`;
+  return `translate(${dx}px, ${-h * 1.2}px)`;
+}
+
+async function decider(decision, geste, dx = 0, dy = 0) {
+  if (etat.occupe || !etat.courant) return;
+  etat.occupe = true;
+  const c = etat.courant;
+  const carte = $("carte");
+
+  const envoi = api("POST", "/api/reponses", {
+    cas_id: c.cas.id,
+    decision,
+    duree_ms: dureeCourante(),
+    vues_vues: [...c.vuesVues],
+    zooms: c.zooms,
+    geste,
+  });
+
+  // La carte part pendant l'envoi
+  carte.classList.remove("retour");
+  carte.classList.add("sortie");
+  const tampon = carte.querySelector(TAMPONS[decision]);
+  if (tampon) tampon.style.opacity = 1;
+  carte.style.transform = sortieVers(decision, dx, dy);
+  carte.style.opacity = "0";
+  const animation = new Promise((ok) => setTimeout(ok, 280));
+
+  let rep;
+  try {
+    [rep] = await Promise.all([envoi, animation]);
+  } catch (e) {
+    await animation;
+    // Échec : le cas revient, rien n'est perdu
+    afficherCas(c.cas, sortieVers(decision, dx, dy));
+    afficherToast("Réponse non enregistrée. Vérifie ta connexion et réessaie.",
+      { erreur: true });
+    etat.occupe = false;
+    return;
+  }
+
+  etat.reponses[c.cas.id] = { id: rep.id, decision };
+  etat.derniere = { id: rep.id, cas: c.cas, decision, dx, dy };
+  etat.occupe = false;
+  afficherSuivant();
+
+  if (decision === "conforme") {
+    afficherToast("Conforme enregistré", { annuler: true, remarque: true });
+  } else {
+    ouvrirFeuille(decision);
+  }
+}
+
+async function annulerDerniere() {
+  const d = etat.derniere;
+  if (!d || etat.occupe) return;
+  etat.occupe = true;
+  fermerToast();
+  fermerFeuille();
+  try {
+    await api("DELETE", `/api/reponses/${d.id}`);
+  } catch (e) {
+    afficherToast("Annulation impossible. Réessaie.", { erreur: true });
+    etat.occupe = false;
+    return;
+  }
+  delete etat.reponses[d.cas.id];
+  etat.derniere = null;
+  etat.prioritaire = d.cas.id;
+  etat.occupe = false;
+  afficherSuivant(sortieVers(d.decision, d.dx, d.dy));
+}
+
+// ------------------------------------------------------------
+// Gestes sur la carte
+// ------------------------------------------------------------
+
+function installerGestes() {
+  const carte = $("carte");
+  let depart = null;
+
+  const directionDe = (dx, dy) =>
+    -dy > Math.abs(dx) && -dy > 10 ? "impossible" : dx >= 0 ? "conforme" : "non_conforme";
+
+  const avancement = (dir, dx, dy) => {
+    const r = carte.getBoundingClientRect();
+    return dir === "impossible" ? -dy / (r.height * 0.22) : Math.abs(dx) / (r.width * 0.3);
+  };
+
+  carte.addEventListener("pointerdown", (e) => {
+    if (etat.occupe || !$("feuille").hidden || e.button > 0) return;
+    if (e.target.closest(".vignettes, .btn-zoom")) return;
+    depart = {
+      x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId,
+      // Mémorisé ici : avec la capture du pointeur, le relâchement est
+      // attribué à la carte entière
+      surImage: Boolean(e.target.closest(".image-zone")),
+    };
+    carte.setPointerCapture(e.pointerId);
+    carte.classList.remove("retour", "entree");
+  });
+
+  carte.addEventListener("pointermove", (e) => {
+    if (!depart || e.pointerId !== depart.id) return;
+    const dx = e.clientX - depart.x, dy = e.clientY - depart.y;
+    carte.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 22}deg)`;
+    const dir = directionDe(dx, dy);
+    const a = Math.max(0, Math.min(1, avancement(dir, dx, dy)));
+    for (const [d, sel] of Object.entries(TAMPONS)) {
+      carte.querySelector(sel).style.opacity = d === dir ? a : 0;
+    }
+  });
+
+  const fin = (e, annule) => {
+    if (!depart || e.pointerId !== depart.id) return;
+    const dx = e.clientX - depart.x, dy = e.clientY - depart.y;
+    const duree = performance.now() - depart.t;
+    const surImage = depart.surImage;
+    depart = null;
+    const distance = Math.hypot(dx, dy);
+
+    if (!annule && distance < 8 && duree < 350 && surImage) {
+      carte.style.transform = "";
+      ouvrirZoom();
+      return;
+    }
+    const dir = directionDe(dx, dy);
+    const a = avancement(dir, dx, dy);
+    const vitesse = distance / Math.max(duree, 1);
+    if (!annule && (a >= 1 || (vitesse > 0.6 && a > 0.35))) {
+      decider(dir, "swipe", dx, dy);
+    } else {
+      carte.classList.add("retour");
+      carte.style.transform = "";
+      document.querySelectorAll(".tampon").forEach((t) => (t.style.opacity = 0));
+    }
+  };
+  carte.addEventListener("pointerup", (e) => fin(e, false));
+  carte.addEventListener("pointercancel", (e) => fin(e, true));
+}
+
+function installerBoutons() {
+  document.querySelectorAll(".action").forEach((b) =>
+    b.addEventListener("click", () => decider(b.dataset.decision, "bouton")));
+  $("btn-zoom").addEventListener("click", ouvrirZoom);
+  $("btn-aide").addEventListener("click", ouvrirAide);
+  $("aide-ok").addEventListener("click", fermerAide);
+  $("toast-annuler").addEventListener("click", annulerDerniere);
+  $("toast-remarque").addEventListener("click", () => {
+    fermerToast();
+    ouvrirFeuille("conforme");
+  });
+  $("feuille-ok").addEventListener("click", () => enregistrerFeuille(true));
+  $("feuille-passer").addEventListener("click", () => enregistrerFeuille(false));
+  $("feuille-fond").addEventListener("click", () => enregistrerFeuille(false));
+  $("feuille-annuler").addEventListener("click", annulerDerniere);
+  $("zoom-fermer").addEventListener("click", fermerZoom);
+
+  // Clavier (ordinateur)
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("textarea, input")) return;
+    if (e.key === "Escape") {
+      if (!$("zoom").hidden) fermerZoom();
+      else if (!$("feuille").hidden) enregistrerFeuille(false);
+      else if (!$("aide").hidden) fermerAide();
+      return;
+    }
+    if (!$("zoom").hidden || !$("feuille").hidden || !$("aide").hidden) return;
+    const touches = { ArrowRight: "conforme", ArrowLeft: "non_conforme", ArrowUp: "impossible" };
+    if (touches[e.key]) {
+      e.preventDefault();
+      decider(touches[e.key], "bouton");
+    }
+  });
+}
+
+// ------------------------------------------------------------
+// Feuille des motifs
+// ------------------------------------------------------------
+
+function ouvrirFeuille(decision) {
+  const d = etat.derniere;
+  if (!d) return;
+  const titres = {
+    conforme: ["Conforme : une remarque ?", "Facultatif."],
+    non_conforme: ["Non conforme : pourquoi ?", "Choisis un ou plusieurs motifs."],
+    impossible: ["Impossible à juger : pourquoi ?", "Choisis un ou plusieurs motifs."],
+  };
+  $("feuille-titre").textContent = titres[decision][0];
+  $("feuille-sous-titre").textContent = titres[decision][1];
+
+  const zone = $("motifs");
+  zone.replaceChildren();
+  for (const m of etat.motifs[decision] || []) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "motif";
+    b.dataset.id = m.id;
+    b.textContent = m.libelle;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () =>
+      b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true")));
+    zone.append(b);
+  }
+  zone.hidden = !zone.children.length;
+  $("commentaire").value = "";
+  $("feuille-fond").hidden = false;
+  $("feuille").hidden = false;
+}
+
+function fermerFeuille() {
+  $("feuille").hidden = true;
+  $("feuille-fond").hidden = true;
+}
+
+async function enregistrerFeuille(avecMotifs) {
+  const d = etat.derniere;
+  if ($("feuille").hidden || !d) return;
+  const motifs = [...document.querySelectorAll(".motif[aria-pressed='true']")]
+    .map((b) => b.dataset.id);
+  const commentaire = $("commentaire").value.trim();
+  fermerFeuille();
+  if (avecMotifs && (motifs.length || commentaire)) {
+    try {
+      await api("PATCH", `/api/reponses/${d.id}`, { motifs, commentaire });
+    } catch (e) {
+      afficherToast("Motifs non enregistrés. La décision, elle, est enregistrée.",
+        { erreur: true });
+      return;
+    }
+  }
+  const libelle = etat.decisions[d.decision] || "Réponse";
+  afficherToast(`${libelle} enregistré`, { annuler: true });
+}
+
+// ------------------------------------------------------------
+// Toast
+// ------------------------------------------------------------
+
+let minuterieToast = null;
+
+function afficherToast(texte, { annuler = false, remarque = false, erreur = false } = {}) {
+  clearTimeout(minuterieToast);
+  const t = $("toast");
+  $("toast-texte").textContent = texte;
+  $("toast-annuler").hidden = !annuler;
+  $("toast-remarque").hidden = !remarque;
+  t.classList.toggle("erreur", erreur);
+  t.hidden = false;
+  minuterieToast = setTimeout(fermerToast, erreur ? 5000 : 6000);
+}
+
+function fermerToast() {
+  clearTimeout(minuterieToast);
+  $("toast").hidden = true;
+}
+
+// ------------------------------------------------------------
+// Messages (fin, lot vide, erreur)
+// ------------------------------------------------------------
+
+function afficherMessage(titre, texte, contenu) {
+  $("carte").hidden = true;
+  $("fantome").hidden = true;
+  $("actions").hidden = true;
+  const m = $("message");
+  m.replaceChildren();
+  const h = document.createElement("h1");
+  h.textContent = titre;
+  const p = document.createElement("p");
+  p.textContent = texte;
+  m.append(h, p);
+  if (contenu) m.append(contenu);
+  m.hidden = false;
+  etat.courant = null;
+}
+
+function afficherFin() {
+  const n = { conforme: 0, non_conforme: 0, impossible: 0 };
+  for (const r of Object.values(etat.reponses)) {
+    if (r.decision in n) n[r.decision] += 1;
+  }
+  const bilan = document.createElement("div");
+  bilan.className = "bilan";
+  for (const [d, classe] of [["conforme", "conforme"], ["non_conforme", "non-conforme"],
+    ["impossible", "impossible"]]) {
+    const div = document.createElement("div");
+    div.className = classe;
+    const b = document.createElement("b");
+    b.textContent = n[d];
+    div.append(b, document.createTextNode(etat.decisions[d]));
+    bilan.append(div);
+  }
+  afficherMessage("C'est terminé, merci !",
+    `Tu as validé les ${etat.cas.length} cas.`, bilan);
+}
+
+// ------------------------------------------------------------
+// Vue agrandie : pincer pour zoomer, glisser pour déplacer,
+// double appui pour zoomer ou revenir
+// ------------------------------------------------------------
+
+const zoom = { s: 1, tx: 0, ty: 0, ajuste: 1, pointeurs: new Map(), geste: null, dernierAppui: 0 };
+
+function ouvrirZoom() {
+  const c = etat.courant;
+  if (!c) return;
+  c.zooms += 1;
+  const vue = c.cas.vues[c.vue];
+  const img = $("zoom-img");
+  $("zoom-titre").textContent = vue.description;
+  $("zoom").hidden = false;
+  img.onload = ajusterZoom;
+  img.src = urlLot(vue.fichier, c.cas);
+  if (img.complete && img.naturalWidth) ajusterZoom();
+}
+
+function ajusterZoom() {
+  const img = $("zoom-img");
+  const W = window.innerWidth, H = window.innerHeight;
+  zoom.ajuste = Math.min(W / img.naturalWidth, H / img.naturalHeight);
+  zoom.s = zoom.ajuste;
+  zoom.tx = (W - img.naturalWidth * zoom.s) / 2;
+  zoom.ty = (H - img.naturalHeight * zoom.s) / 2;
+  appliquerZoom();
+}
+
+function appliquerZoom() {
+  $("zoom-img").style.transform = `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.s})`;
+}
+
+function zoomerAutour(px, py, nouvelle) {
+  nouvelle = Math.max(zoom.ajuste, Math.min(zoom.ajuste * 8, nouvelle));
+  zoom.tx = px - (px - zoom.tx) * (nouvelle / zoom.s);
+  zoom.ty = py - (py - zoom.ty) * (nouvelle / zoom.s);
+  zoom.s = nouvelle;
+}
+
+function fermerZoom() {
+  $("zoom").hidden = true;
+  zoom.pointeurs.clear();
+}
+
+(function installerZoom() {
+  const z = $("zoom");
+  const milieu = () => {
+    const [a, b] = [...zoom.pointeurs.values()];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+  };
+
+  z.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".zoom-barre")) return;
+    z.setPointerCapture(e.pointerId);
+    zoom.pointeurs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (zoom.pointeurs.size === 2) {
+      const m = milieu();
+      zoom.geste = { ...m, s: zoom.s, tx: zoom.tx, ty: zoom.ty };
+    } else if (zoom.pointeurs.size === 1) {
+      const maintenant = performance.now();
+      if (maintenant - zoom.dernierAppui < 300) {
+        // Double appui
+        if (zoom.s > zoom.ajuste * 1.05) ajusterZoom();
+        else { zoomerAutour(e.clientX, e.clientY, zoom.ajuste * 2.5); appliquerZoom(); }
+        zoom.dernierAppui = 0;
+      } else {
+        zoom.dernierAppui = maintenant;
+      }
+      zoom.geste = null;
+    }
+  });
+
+  z.addEventListener("pointermove", (e) => {
+    const p = zoom.pointeurs.get(e.pointerId);
+    if (!p) return;
+    const ancien = { ...p };
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (zoom.pointeurs.size === 2 && zoom.geste) {
+      const m = milieu();
+      const g = zoom.geste;
+      zoom.s = g.s; zoom.tx = g.tx; zoom.ty = g.ty;
+      zoomerAutour(g.x, g.y, g.s * (m.d / g.d));
+      zoom.tx += m.x - g.x;
+      zoom.ty += m.y - g.y;
+      appliquerZoom();
+    } else if (zoom.pointeurs.size === 1 && zoom.s > zoom.ajuste * 1.01) {
+      zoom.tx += p.x - ancien.x;
+      zoom.ty += p.y - ancien.y;
+      appliquerZoom();
+    }
+  });
+
+  const relacher = (e) => {
+    zoom.pointeurs.delete(e.pointerId);
+    if (zoom.pointeurs.size < 2) zoom.geste = null;
+    if (zoom.s <= zoom.ajuste * 1.01 && zoom.pointeurs.size === 0) ajusterZoom();
+  };
+  z.addEventListener("pointerup", relacher);
+  z.addEventListener("pointercancel", relacher);
+
+  // Molette (ordinateur)
+  z.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoomerAutour(e.clientX, e.clientY, zoom.s * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+    appliquerZoom();
+  }, { passive: false });
+
+  window.addEventListener("resize", () => { if (!z.hidden) ajusterZoom(); });
+})();
+
+// ------------------------------------------------------------
+// Aide
+// ------------------------------------------------------------
+
+function ouvrirAide() { $("aide").hidden = false; }
+
+function fermerAide() {
+  $("aide").hidden = true;
+  ecrireStockage("aide-vue", "1");
+}
+
+// Mémoire locale : simple confort, la page fonctionne sans
+function lireStockage(cle) {
+  try { return localStorage.getItem(cle); } catch (e) { return null; }
+}
+function ecrireStockage(cle, valeur) {
+  try { localStorage.setItem(cle, valeur); } catch (e) { /* ignoré */ }
+}
+
+demarrer();

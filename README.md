@@ -151,8 +151,36 @@ cas. Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
-> État actuel : connexion et accès protégé aux cas exportés. L'interface de
-> validation (swipe, 3D, dictaphone) arrive dans les prochaines versions.
+> État actuel : connexion et validation par swipe sur les vues fixes. La
+> vue 3D, le dictaphone et le mode hors ligne arrivent dans les prochaines
+> versions.
+
+### Validation
+
+Le prothésiste voit un cas par carte, avec ses vues en vignettes :
+
+| Geste | Bouton | Décision |
+|---|---|---|
+| glisser à droite | ✓ | conforme |
+| glisser à gauche | ✕ | non conforme |
+| glisser vers le haut | ? | impossible à juger sur ces images |
+
+- Après « non conforme » ou « impossible », il choisit un ou plusieurs
+  motifs et peut ajouter un commentaire. Après « conforme », une remarque
+  reste possible.
+- Chaque réponse peut être annulée pendant quelques secondes : le cas
+  revient.
+- Toucher l'image l'agrandit (pincer pour zoomer, double appui pour
+  zoomer ou revenir).
+- Sur ordinateur : flèches droite, gauche et haut ; Échap pour fermer.
+- La réponse est enregistrée dès le geste. Il peut s'arrêter et reprendre
+  plus tard : la page repart au premier cas sans réponse.
+
+Pour chaque réponse, la base `donnees/validation.db` (table `reponses`)
+garde : la décision, les motifs, le commentaire, le temps passé sur le cas
+(hors moments où l'appli est en arrière-plan), les vues regardées, le
+nombre d'agrandissements, et le geste utilisé (swipe ou bouton). Une
+réponse annulée ou remplacée reste en base avec sa date d'annulation.
 
 ### Mise en place
 
