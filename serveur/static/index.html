@@ -68,6 +68,18 @@
     <div id="motifs" class="motifs"></div>
     <label for="commentaire" class="discret">Commentaire (facultatif)</label>
     <textarea id="commentaire" rows="2" maxlength="2000"></textarea>
+    <div id="dictaphone" class="dictaphone">
+      <button id="micro" type="button" class="micro" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        <span id="micro-libelle">Commentaire vocal</span>
+      </button>
+      <span id="micro-etat" class="micro-etat" role="status"></span>
+      <audio id="micro-lecture" controls preload="metadata" hidden></audio>
+      <div class="micro-actions">
+        <button id="micro-reessayer" type="button" class="lien" hidden>Réessayer l'envoi</button>
+        <button id="micro-suppr" type="button" class="lien" hidden>Supprimer l'enregistrement</button>
+      </div>
+    </div>
     <div class="feuille-boutons">
       <button id="feuille-passer" type="button" class="secondaire">Passer</button>
       <button id="feuille-ok" type="button" class="principal">Enregistrer</button>

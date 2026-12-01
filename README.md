@@ -151,8 +151,8 @@ cas. Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.
 
-> État actuel : connexion, validation par swipe et vue 3D. Le dictaphone
-> et le mode hors ligne arrivent dans les prochaines versions.
+> État actuel : connexion, validation par swipe, vue 3D et commentaires
+> vocaux. Le mode hors ligne arrive dans une prochaine version.
 
 ### Validation
 
@@ -167,6 +167,10 @@ Le prothésiste voit un cas par carte, avec ses vues en vignettes :
 - Après « non conforme » ou « impossible », il choisit un ou plusieurs
   motifs et peut ajouter un commentaire. Après « conforme », une remarque
   reste possible.
+- Dans ce même panneau, le bouton **Commentaire vocal** enregistre un
+  message (3 minutes au plus) : un appui pour démarrer, un pour arrêter.
+  L'enregistrement est envoyé dès l'arrêt, peut être réécouté, supprimé ou
+  refait. Le navigateur demande l'accès au micro la première fois.
 - Chaque réponse peut être annulée pendant quelques secondes : le cas
   revient.
 - Toucher l'image l'agrandit (pincer pour zoomer, double appui pour
@@ -188,6 +192,12 @@ garde : la décision, les motifs, le commentaire, le temps passé sur le cas
 nombre d'agrandissements, le nombre d'ouvertures de la 3D, et le geste
 utilisé (swipe, bouton ou 3d). Une
 réponse annulée ou remplacée reste en base avec sa date d'annulation.
+
+Les commentaires vocaux sont dans `donnees/audio/<compte>/`, au format
+fourni par le téléphone (WebM sur Android, M4A sur iPhone), et listés
+dans la table `audios` avec la réponse à laquelle ils se rattachent. Un
+audio supprimé par le prothésiste est marqué en base, mais son fichier est
+conservé.
 
 ### Mise en place
 
@@ -257,8 +267,8 @@ contient que leur empreinte (scrypt avec sel). Une connexion reste valable
 - Le cookie de connexion n'est envoyé qu'en HTTPS. Pour tester en
   `http://localhost` sans tunnel, mets `VALIDATION_COOKIE_SECURE=0` dans
   `.env`, et remets-le à 1 ensuite.
-- Sauvegarde régulièrement le dossier `donnees/` : il contiendra les
-  réponses du prothésiste.
+- Sauvegarde régulièrement le dossier `donnees/` : il contient les
+  réponses et les commentaires vocaux du prothésiste.
 
 ## Tests
 

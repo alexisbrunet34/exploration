@@ -45,6 +45,20 @@ CREATE TABLE IF NOT EXISTS reponses (
     annulee_le    REAL
 );
 CREATE INDEX IF NOT EXISTS reponses_compte ON reponses (compte, cas_id);
+
+-- Commentaires vocaux : fichier dans DONNEES/audio/<compte>/
+CREATE TABLE IF NOT EXISTS audios (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    reponse_id  INTEGER NOT NULL REFERENCES reponses (id),
+    compte      TEXT NOT NULL,
+    fichier     TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    taille      INTEGER NOT NULL,
+    duree_ms    INTEGER,
+    cree_le     REAL NOT NULL,
+    supprime_le REAL
+);
+CREATE INDEX IF NOT EXISTS audios_reponse ON audios (reponse_id);
 """
 
 
@@ -195,3 +209,42 @@ class Base:
             d["vues_vues"] = json.loads(d["vues_vues"])
             out.append(d)
         return out
+
+    def reponse_active(self, compte: str, rid: int) -> bool:
+        with self._connexion() as c:
+            row = c.execute(
+                "SELECT 1 FROM reponses WHERE id = ? AND compte = ? "
+                "AND annulee_le IS NULL",
+                (rid, compte),
+            ).fetchone()
+        return row is not None
+
+    # --- commentaires vocaux -------------------------------------------------
+
+    def ajouter_audio(self, compte: str, rid: int, fichier: str, type_: str,
+                      taille: int, duree_ms) -> int:
+        with self._connexion() as c:
+            cur = c.execute(
+                "INSERT INTO audios (reponse_id, compte, fichier, type, taille, "
+                "duree_ms, cree_le) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (rid, compte, fichier, type_, taille, duree_ms, time.time()),
+            )
+        return cur.lastrowid
+
+    def supprimer_audio(self, compte: str, aid: int) -> bool:
+        """Marque l'audio supprimé ; le fichier reste (historique)."""
+        with self._connexion() as c:
+            cur = c.execute(
+                "UPDATE audios SET supprime_le = ? WHERE id = ? AND compte = ? "
+                "AND supprime_le IS NULL",
+                (time.time(), aid, compte),
+            )
+        return cur.rowcount == 1
+
+    def audios_du_compte(self, compte: str) -> list:
+        with self._connexion() as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute(
+                "SELECT * FROM audios WHERE compte = ? ORDER BY id", (compte,)
+            ).fetchall()
+        return [dict(r) for r in rows]
