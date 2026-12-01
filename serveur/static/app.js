@@ -19,6 +19,7 @@ const etat = {
   prioritaire: null,  // cas à remontrer en premier (après une annulation)
   derniere: null,     // dernière réponse, pour l'annulation
   occupe: false,
+  enAttente: null,    // cas non conforme / impossible encore affiché pendant la saisie des motifs
 };
 
 const TAMPONS = {
@@ -259,7 +260,7 @@ function sortieVers(decision, dx = 0, dy = 0) {
 }
 
 async function decider(decision, geste, dx = 0, dy = 0) {
-  if (etat.occupe || !etat.courant) return;
+  if (etat.occupe || etat.enAttente || !etat.courant) return;
   etat.occupe = true;
   const c = etat.courant;
   const carte = $("carte");
@@ -283,26 +284,50 @@ async function decider(decision, geste, dx = 0, dy = 0) {
     },
   });
 
-  carte.classList.remove("retour");
-  carte.classList.add("sortie");
   const tampon = carte.querySelector(TAMPONS[decision]);
   if (tampon) tampon.style.opacity = 1;
-  carte.style.transform = sortieVers(decision, dx, dy);
-  carte.style.opacity = "0";
-  const animation = new Promise((ok) => setTimeout(ok, 280));
-
-  await Promise.all([enregistrement, animation]);
-
-  etat.reponses[c.cas.id] = { ref, decision };
-  etat.derniere = { ref, cas: c.cas, decision, dx, dy };
-  etat.occupe = false;
-  afficherSuivant();
 
   if (decision === "conforme") {
+    await Promise.all([enregistrement, faireSortirCarte(decision, dx, dy)]);
+    etat.reponses[c.cas.id] = { ref, decision };
+    etat.derniere = { ref, cas: c.cas, decision, dx, dy };
+    etat.occupe = false;
+    afficherSuivant();
     afficherToast("Conforme enregistré", { annuler: true, remarque: true });
-  } else {
-    ouvrirFeuille(decision);
+    return;
   }
+
+  // Non conforme / impossible : le cas reste affiché, tamponné, pendant la
+  // saisie des motifs. Il ne part qu'une fois la feuille validée.
+  carte.classList.remove("entree");
+  carte.classList.add("retour");
+  carte.style.transform = "";
+  await enregistrement;
+  etat.reponses[c.cas.id] = { ref, decision };
+  etat.derniere = { ref, cas: c.cas, decision, dx, dy };
+  etat.enAttente = { cas: c.cas, decision, dx, dy };
+  etat.occupe = false;
+  majProgression();
+  ouvrirFeuille(decision);
+}
+
+function faireSortirCarte(decision, dx = 0, dy = 0) {
+  const carte = $("carte");
+  carte.classList.remove("retour", "entree");
+  carte.classList.add("sortie");
+  carte.style.transform = sortieVers(decision, dx, dy);
+  carte.style.opacity = "0";
+  return new Promise((ok) => setTimeout(ok, 280));
+}
+
+// Annulation alors que le cas est encore à l'écran : il reprend sa place
+function remettreCarte() {
+  const carte = $("carte");
+  carte.classList.remove("sortie", "entree");
+  carte.classList.add("retour");
+  carte.style.transform = "";
+  carte.style.opacity = "";
+  document.querySelectorAll(".tampon").forEach((t) => (t.style.opacity = 0));
 }
 
 async function annulerDerniere() {
@@ -320,8 +345,14 @@ async function annulerDerniere() {
   }
   delete etat.reponses[d.cas.id];
   etat.derniere = null;
-  etat.prioritaire = d.cas.id;
   etat.occupe = false;
+  if (etat.enAttente && etat.enAttente.cas === d.cas) {
+    etat.enAttente = null;
+    majProgression();
+    remettreCarte();
+    return;
+  }
+  etat.prioritaire = d.cas.id;
   afficherSuivant(sortieVers(d.decision, d.dx, d.dy));
 }
 
@@ -485,9 +516,24 @@ async function enregistrerFeuille(avecMotifs) {
   const motifs = [...document.querySelectorAll(".motif[aria-pressed='true']")]
     .map((b) => b.dataset.id);
   const commentaire = $("commentaire").value.trim();
+  const attente = etat.enAttente;
   fermerFeuille();
-  if (avecMotifs && (motifs.length || commentaire)) {
-    await Boite.ajouter({ type: "completer", ref: d.ref, corps: { motifs, commentaire } });
+  if (attente) etat.occupe = true;
+  const completer = avecMotifs && (motifs.length || commentaire)
+    ? Boite.ajouter({ type: "completer", ref: d.ref, corps: { motifs, commentaire } })
+    : Promise.resolve();
+  if (attente) {
+    // Le cas suivant n'arrive qu'une fois les motifs pris en compte
+    try {
+      await completer;
+    } finally {
+      await faireSortirCarte(attente.decision, attente.dx, attente.dy);
+      etat.enAttente = null;
+      etat.occupe = false;
+      afficherSuivant();
+    }
+  } else {
+    await completer;
   }
   const libelle = etat.decisions[d.decision] || "Réponse";
   afficherToast(`${libelle} enregistré`, { annuler: true });
