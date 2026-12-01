@@ -38,6 +38,7 @@ import tarfile
 import tempfile
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 DECISIONS = ["conforme", "non_conforme", "impossible"]
 LIBELLES = {
@@ -105,7 +106,15 @@ def _extraire_archive(chemin: str, dossier: str):
     with tarfile.open(chemin) as tar:
         try:
             tar.extractall(dossier, filter="data")
-        except TypeError:  # Python sans filtre d'extraction
+        except TypeError:
+            # Python sans filtre d'extraction : on vérifie nous-mêmes que rien
+            # ne sort du dossier temporaire (chemins absolus, « .. », liens)
+            racine = os.path.realpath(dossier)
+            for m in tar.getmembers():
+                cible = os.path.realpath(os.path.join(dossier, m.name))
+                if (not (m.isfile() or m.isdir())
+                        or os.path.commonpath([racine, cible]) != racine):
+                    raise SystemExit(f"Archive refusée : entrée suspecte {m.name!r}")
             tar.extractall(dossier)
     return os.path.join(dossier, "validation.db"), os.path.join(dossier, "audio")
 
@@ -123,7 +132,7 @@ def charger_reponses(chemin: str, compte: str, tmp: str):
     if not os.path.isfile(base):
         raise SystemExit(f"Base de réponses introuvable : {base}")
 
-    c = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
+    c = sqlite3.connect(Path(base).resolve().as_uri() + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     lignes = c.execute(
         "SELECT * FROM reponses WHERE compte = ? AND annulee_le IS NULL "
@@ -153,17 +162,47 @@ def charger_reponses(chemin: str, compte: str, tmp: str):
 # TRANSCRIPTION (facultative, locale)
 # ============================================================
 
+def lire_cache(cache_path: str) -> dict:
+    """Cache des transcriptions : {fichier: {"modele", "texte"}}."""
+    if not os.path.isfile(cache_path):
+        return {}
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        print(f"Cache de transcription illisible, ignoré : {cache_path}")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    # Ancien format : {fichier: texte}
+    return {k: v if isinstance(v, dict) else {"modele": None, "texte": v}
+            for k, v in data.items()}
+
+
+def textes(cache: dict) -> dict:
+    return {k: v["texte"] for k, v in cache.items() if v.get("texte")}
+
+
+def _ecrire_cache(cache: dict, cache_path: str):
+    # Fichier temporaire puis remplacement : une interruption ne laisse
+    # jamais un cache à moitié écrit
+    tmp = cache_path + ".part"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, cache_path)
+
+
 def transcrire(fichiers: list, audio_racine: str, cache_path: str, modele: str) -> dict:
     """
     Transcrit les commentaires vocaux avec faster-whisper, sur ce PC (aucun
     envoi à un service externe). Les transcriptions sont gardées dans
-    cache_path et ne sont pas refaites.
+    cache_path et ne sont pas refaites, sauf avec un autre modèle. Un
+    fichier absent ou illisible est signalé et retenté la fois suivante.
     """
-    cache = {}
-    if os.path.isfile(cache_path):
-        with open(cache_path, encoding="utf-8") as f:
-            cache = json.load(f)
-    a_faire = [f for f in fichiers if f not in cache]
+    cache = lire_cache(cache_path)
+    a_faire = [f for f in fichiers
+               if f not in cache or cache[f].get("modele") != modele
+               or not cache[f].get("texte")]
     if a_faire:
         try:
             from faster_whisper import WhisperModel
@@ -175,17 +214,26 @@ def transcrire(fichiers: list, audio_racine: str, cache_path: str, modele: str) 
         print(f"Transcription de {len(a_faire)} commentaire(s) vocal(aux) "
               f"(modèle {modele})...")
         whisper = WhisperModel(modele, device="cpu", compute_type="int8")
+        echecs = 0
         for k, fichier in enumerate(a_faire, 1):
             chemin = os.path.join(audio_racine, fichier)   # <compte>/<nom>
             if not os.path.isfile(chemin):
-                cache[fichier] = "[fichier audio introuvable]"
+                print(f"  {k}/{len(a_faire)} {fichier} : fichier absent de l'archive")
+                echecs += 1
                 continue
-            segments, _ = whisper.transcribe(chemin, language="fr")
-            cache[fichier] = " ".join(s.text.strip() for s in segments).strip()
+            try:
+                segments, _ = whisper.transcribe(chemin, language="fr")
+                texte = " ".join(s.text.strip() for s in segments).strip()
+            except Exception as exc:  # enregistrement tronqué, format inconnu…
+                print(f"  {k}/{len(a_faire)} {fichier} : illisible ({exc})")
+                echecs += 1
+                continue
+            cache[fichier] = {"modele": modele, "texte": texte or "(silence)"}
             print(f"  {k}/{len(a_faire)} {fichier}")
-            with open(cache_path, "w", encoding="utf-8") as f:
-                json.dump(cache, f, ensure_ascii=False, indent=2)
-    return cache
+            _ecrire_cache(cache, cache_path)
+        if echecs:
+            print(f"{echecs} commentaire(s) vocal(aux) non transcrit(s).")
+    return textes(cache)
 
 
 # ============================================================
@@ -199,6 +247,10 @@ def construire_cas(decisions: dict, reponses: dict, audios: dict, transcriptions
         jev = decisions.get(cas_id)
         if jev is None:
             ecartes.append((cas_id, "absent de cet export"))
+            continue
+        if (rep.get("cas_empreinte") and jev.get("empreinte")
+                and rep["cas_empreinte"] != jev["empreinte"]):
+            ecartes.append((cas_id, "réponse donnée sur une autre version du scan"))
             continue
         script = CORRESPONDANCE_SCRIPT.get(jev.get("decision"))
         if script is None:
@@ -382,7 +434,7 @@ def _cartes(ind: dict) -> str:
   <div class="carte"><b>{ind['n']}</b>cas comparés</div>
   <div class="carte"><b>{_pct(ind['accord'])}</b>d'accord</div>
   <div class="carte"><b>{_num(ind['kappa'])}</b>kappa de Cohen</div>
-  <div class="carte {'alerte' if dm else 'bon'}"><b>{dm}</b>défaut(s) manqué(s)
+  <div class="carte {'alerte' if dm else ('bon' if ind['nb_non_conformes'] else '')}"><b>{dm}</b>défaut(s) manqué(s)
     {sur(dm, ind['nb_non_conformes'])}</div>
   <div class="carte"><b>{_pct(ind['fiabilite_production'])}</b>envois en production validés
     {sur(m[('conforme', 'conforme')], ind['nb_envoyes_production'])}</div>
@@ -526,7 +578,21 @@ jugé non conforme par le prothésiste que le script aurait envoyé en productio
 </main></body></html>"""
 
 
-def ecrire_csv(cas: list, chemin: str):
+def _nombre(x, decimales=None):
+    """Nombre pour Excel en français : virgule décimale."""
+    if x is None:
+        return ""
+    if decimales is not None:
+        x = round(x, decimales)
+    return str(x).replace(".", ",")
+
+
+def ecrire_csv(cas: list, chemin: str, details_test: bool = False):
+    """
+    Une ligne par cas. Sans details_test, les cas du groupe test sont
+    omis, comme dans le rapport, pour ne pas guider l'ajustement du prompt.
+    """
+    cas = [c for c in cas if details_test or c["groupe"] != "test"]
     champs = ["id", "groupe", "prothesiste", "script", "script_brut", "accord",
               "type_desaccord", "motif_script", "confiance", "stabilite", "alertes",
               "motifs", "commentaire", "commentaires_vocaux", "duree_s", "nb_vues",
@@ -540,11 +606,10 @@ def ecrire_csv(cas: list, chemin: str):
                 c["id"], c["groupe"], c["prothesiste"], c["script"], c["script_brut"] or "",
                 "oui" if c["accord"] else "non",
                 c["desaccord"][0] if c["desaccord"] else "",
-                c["motif_script"], "" if c["confiance"] is None else c["confiance"],
-                "" if c["stabilite"] is None else c["stabilite"],
+                c["motif_script"], _nombre(c["confiance"]), _nombre(c["stabilite"]),
                 " | ".join(c["alertes"]), ", ".join(c["motifs"]), c["commentaire"],
                 " | ".join(t for t in c["transcriptions"] if t),
-                "" if c["duree_ms"] is None else round(c["duree_ms"] / 1000, 1),
+                _nombre(None if c["duree_ms"] is None else c["duree_ms"] / 1000, 1),
                 c["nb_vues"], c["zooms"], c["vues_3d"], "oui" if c["rapide"] else "non",
             ])
 
@@ -588,9 +653,8 @@ def main(argv=None):
             transcriptions = transcrire(
                 fichiers, audio_racine,
                 os.path.join(args.sortie, "transcriptions.json"), args.modele_whisper)
-        elif os.path.isfile(os.path.join(args.sortie, "transcriptions.json")):
-            with open(os.path.join(args.sortie, "transcriptions.json"), encoding="utf-8") as f:
-                transcriptions = json.load(f)
+        else:
+            transcriptions = textes(lire_cache(os.path.join(args.sortie, "transcriptions.json")))
 
     cas, ecartes = construire_cas(decisions, reponses, audios, transcriptions)
     if not cas:
@@ -603,7 +667,7 @@ def main(argv=None):
     with open(chemin_html, "w", encoding="utf-8") as f:
         f.write(page)
     chemin_csv = os.path.join(args.sortie, "cas.csv")
-    ecrire_csv(cas, chemin_csv)
+    ecrire_csv(cas, chemin_csv, args.details_test)
 
     tous = indicateurs(cas)
     print(f"{tous['n']} cas comparés : accord {_pct(tous['accord'])}, "

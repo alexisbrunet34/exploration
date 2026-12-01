@@ -72,6 +72,8 @@ COLONNES_AJOUTEES = {
         "client_id": "TEXT",
         # Moment de la décision sur le téléphone (ms), même envoyée plus tard
         "horodatage_client": "REAL",
+        # Empreinte du scan jugé (lot.json) : la réponse ne vaut que pour lui
+        "cas_empreinte": "TEXT",
     },
     "audios": {
         "client_id": "TEXT",
@@ -186,7 +188,7 @@ class Base:
     def ajouter_reponse(self, compte: str, cas_id: str, lot_date, decision: str,
                         duree_ms, vues_vues: list, zooms: int, geste,
                         vues_3d: int = 0, client_id=None,
-                        horodatage_client=None) -> int:
+                        horodatage_client=None, cas_empreinte=None) -> int:
         with self._connexion() as c:
             # Déjà reçue (renvoi après une coupure) : rien ne change
             existant = self._id_client(c, "reponses", compte, client_id)
@@ -201,11 +203,11 @@ class Base:
             cur = c.execute(
                 "INSERT INTO reponses (compte, cas_id, lot_date, decision, "
                 "duree_ms, vues_vues, zooms, vues_3d, geste, cree_le, "
-                "client_id, horodatage_client) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "client_id, horodatage_client, cas_empreinte) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (compte, cas_id, lot_date, decision, duree_ms,
                  json.dumps(vues_vues), zooms, vues_3d, geste, time.time(),
-                 client_id, horodatage_client),
+                 client_id, horodatage_client, cas_empreinte),
             )
         return cur.lastrowid
 

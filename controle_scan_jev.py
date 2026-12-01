@@ -1199,6 +1199,25 @@ def encode_mesh_draco(path: str):
     }
 
 
+def case_fingerprint(files: dict) -> str:
+    """
+    Empreinte du contenu des fichiers du cas. Un nouvel export du même scan
+    (autre version du prompt) garde la même ; un nouveau scan rangé sous le
+    même nom de dossier en a une autre : une réponse donnée sur l'ancien
+    scan ne vaut pas pour le nouveau.
+    """
+    h = hashlib.sha256()
+    for role in ROLE_ORDER:
+        if not files.get(role):
+            continue
+        h.update(role.encode("utf-8") + b"\0")
+        with open(files[role], "rb") as f:
+            for bloc in iter(lambda: f.read(1 << 20), b""):
+                h.update(bloc)
+        h.update(b"\0")
+    return h.hexdigest()[:16]
+
+
 def _vec(v):
     return None if v is None else np.round(np.asarray(v, dtype=float), 4).tolist()
 
@@ -1270,6 +1289,7 @@ def export_case(patient: str, files: dict, analysis: dict,
 
     entry = {
         "id": cid,
+        "empreinte": case_fingerprint(files),
         "arcade_de_travail": files.get("arcade") or "inconnue",
         "vues": vues,
         "modeles": modeles,
@@ -1342,6 +1362,7 @@ def write_export(results: list, export_dir: str, args) -> tuple:
         runs = r.get("jev_repetitions", [])
         record |= {
             "sur_le_site": True,
+            "empreinte": r["export"]["site"]["empreinte"],
             "confiance": r["confiance"],
             "alertes_automatiques": r["metrics"]["alertes_automatiques"],
             "informations": r["metrics"]["informations"],

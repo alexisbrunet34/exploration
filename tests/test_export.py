@@ -113,3 +113,22 @@ def test_refuse_dossier_etranger(tmp_path):
     with pytest.raises(SystemExit):
         cs._prepare_export_dir(str(other))
     assert (other / "important.txt").is_file()
+
+
+def test_empreinte_du_scan(synthetic_lot, tmp_path):
+    """Même scan : même empreinte d'un export à l'autre ; scan modifié : autre."""
+    export = tmp_path / "export"
+    results = _run(synthetic_lot, tmp_path / "renders", export)
+    lot_path, private_path = cs.write_export(results, str(export), _args())
+    lot = {c["id"]: c for c in json.load(open(lot_path, encoding="utf-8"))["cas"]}
+    prive = {c["id"]: c for c in json.load(open(private_path, encoding="utf-8"))["cas"]}
+    assert lot["cas_a"]["empreinte"] == prive["cas_a"]["empreinte"]
+    # Les deux cas synthétiques ont des fichiers identiques
+    assert lot["cas_a"]["empreinte"] == lot["cas_b"]["empreinte"]
+
+    files = cs.detect_files(str(synthetic_lot / "cas_a"))
+    e1 = cs.case_fingerprint(files)
+    assert e1 == lot["cas_a"]["empreinte"]
+    with open(files["travail"], "ab") as f:
+        f.write(b"\0")
+    assert cs.case_fingerprint(files) != e1

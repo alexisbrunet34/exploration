@@ -6,5 +6,8 @@ __pycache__
 .pytest_cache
 cas_patient
 renders_test
-export
+export*
+analyse*
+sauvegardes
 donnees
+!analyse_accord.py

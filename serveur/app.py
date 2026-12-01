@@ -369,9 +369,14 @@ def create_app(config: Config | None = None) -> FastAPI:
     def etat_validation(request: Request):
         """Tout ce dont la page a besoin : cas, réponses déjà données, motifs."""
         lot = lire_lot()
+        empreintes = {c["id"]: c.get("empreinte") for c in (lot or {}).get("cas", [])}
+        # Une réponse donnée sur une autre version du scan (même nom de
+        # dossier, fichiers différents) ne compte pas : le cas est remontré
         reponses = {
             r["cas_id"]: {"id": r["id"], "decision": r["decision"]}
             for r in base.reponses_valides(request.state.compte)
+            if not (r.get("cas_empreinte") and empreintes.get(r["cas_id"])
+                    and r["cas_empreinte"] != empreintes[r["cas_id"]])
         }
         return {
             "compte": request.state.compte,
@@ -385,12 +390,13 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/reponses")
     def nouvelle_reponse(request: Request, r: NouvelleReponse):
         lot = lire_lot()
-        if lot is None or r.cas_id not in {c["id"] for c in lot.get("cas", [])}:
+        cas = next((c for c in (lot or {}).get("cas", []) if c["id"] == r.cas_id), None)
+        if cas is None:
             return JSONResponse({"erreur": "cas inconnu"}, status_code=404)
         rid = base.ajouter_reponse(
             request.state.compte, r.cas_id, lot.get("date"), r.decision,
             r.duree_ms, r.vues_vues, r.zooms, r.geste, r.vues_3d,
-            r.client_id, r.horodatage_client,
+            r.client_id, r.horodatage_client, cas.get("empreinte"),
         )
         return {"id": rid}
 
