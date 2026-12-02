@@ -149,9 +149,11 @@ export/
 ## Serveur de la page de validation
 
 Le dossier `serveur/` contient le site sur lequel le prothésiste valide les
-cas. Seul son compte (`VALIDATION_COMPTE_REFERENCE`, `ludo` par défaut)
-peut juger des cas ; un compte administrateur qui ouvre la page de
-validation est renvoyé vers `/admin`, et tout autre compte est refusé.
+cas. Seules les réponses de son compte (`VALIDATION_COMPTE_REFERENCE`,
+`ludo` par défaut) servent à l'analyse. Un compte administrateur a la page de validation
+(vue 3D comprise) en **mode test** : ses réponses sont enregistrées sous son
+propre compte et n'entrent ni dans l'avancement du lot ni dans l'analyse.
+Tout autre compte est refusé.
 Il est prévu pour tourner sur un Raspberry Pi, exposé sur internet par
 un tunnel qui fournit le HTTPS. Le serveur n'écoute que sur la machine
 elle-même (`127.0.0.1:8000`) : c'est le tunnel qui s'y branche.

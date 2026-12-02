@@ -276,14 +276,18 @@ def test_validation_reservee_au_prothesiste(client, config):
     assert client.get("/lot/../donnees/audio/ludo").status_code == 404
     client.post("/deconnexion")
 
-    # Un administrateur est renvoyé vers l'administration
+    # Un administrateur arrive sur l'administration, mais a la page de
+    # validation en mode test : ses réponses restent sous son compte
     client.app.state.config.admins = ("alexis",)
-    _connecter(client, nom="alexis")
-    r = client.get("/", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/admin"
-    assert _repondre(client).status_code == 403
+    r = _connecter(client, nom="alexis")
+    assert r.headers["location"] == "/admin"
+    assert client.get("/", follow_redirects=False).status_code == 200
+    assert client.get("/api/validation").json()["test"] is True
+    assert _repondre(client).status_code == 200
+    assert client.delete(f"/api/reponses/{rid}").status_code == 404
+    assert client.delete(f"/api/audios/{aid}").status_code == 404
     assert len(client.app.state.base.reponses_valides("ludo")) == 1
-    assert client.app.state.base.reponses_valides("alexis") == []
+    assert len(client.app.state.base.reponses_valides("alexis")) == 1
 
 
 # --- vue 3D ---------------------------------------------------------------

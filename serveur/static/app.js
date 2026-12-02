@@ -78,6 +78,7 @@ async function demarrer() {
     decisions: data.decisions,
     motifs: data.motifs,
   });
+  $("bandeau-test").hidden = !data.test;
 
   await Boite.demarrer(etat.compte, {
     echec: echecEnvoi,

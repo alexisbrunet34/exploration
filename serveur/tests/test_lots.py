@@ -205,9 +205,9 @@ def test_analyse_automatique(admin, ludo):
     repondre(ludo, "a1", "conforme")
     repondre(ludo, "a2", "non_conforme")
     assert base.lot(1)["analyse_le"] is None and base.lot(1)["statut"] == "en_cours"
-    # Un autre compte ne peut pas répondre à la place de Ludo
-    r = admin.post("/api/reponses", json={"cas_id": "a3", "decision": "non_conforme"})
-    assert r.status_code == 403 and base.lot(1)["statut"] == "en_cours"
+    # Une réponse de l'admin (mode test) ne termine pas le lot de Ludo
+    repondre(admin, "a3", "non_conforme")
+    assert base.lot(1)["statut"] == "en_cours" and base.lot(1)["analyse_le"] is None
 
     rid = repondre(ludo, "a3", "non_conforme")
     lot = base.lot(1)
@@ -244,6 +244,42 @@ def test_analyse_automatique(admin, ludo):
     assert ludo.patch(f"/api/reponses/{rid}", json={"motifs": [], "commentaire": "ok"}
                       ).status_code == 200
     assert base.lot(1)["analyse_le"] > avant
+
+
+def test_mode_test_admin(admin, ludo):
+    """L'admin teste la page (3D comprise) sans toucher à l'analyse de Ludo."""
+    envoyer(admin, archive(LOT_A))
+    base = admin.app.state.base
+    assert admin.get("/", headers={"accept": "text/html"}).status_code == 200
+    etat = admin.get("/api/validation").json()
+    assert etat["test"] is True and etat["compte"] == "alexis"
+    assert ludo.get("/api/validation").json()["test"] is False
+    assert admin.get("/lot/1/cas/a1/vues/occlusale_travail.jpg").status_code == 200
+    assert "Tester la page de validation" in admin.get("/admin").text
+
+    # L'admin juge tout le lot, à l'opposé du script : sans effet
+    for cas in LOT_A:
+        rid = repondre(admin, cas, "conforme", geste="3d", vues_3d=1)
+    assert admin.patch(f"/api/reponses/{rid}", json={"motifs": []}).status_code == 200
+    lot = base.lot(1)
+    assert lot["statut"] == "en_cours" and lot["analyse_le"] is None
+    assert admin.app.state.lots.avancement(lot)["faits"] == 0
+    # Chacun reprend là où il en est : les réponses ne se mélangent pas
+    assert set(admin.get("/api/validation").json()["reponses"]) == set(LOT_A)
+    assert ludo.get("/api/validation").json()["reponses"] == {}
+    # Ludo ne peut pas toucher aux réponses de l'admin, ni l'inverse
+    assert ludo.delete(f"/api/reponses/{rid}").status_code == 404
+
+    # Ludo juge comme le script : l'analyse ne voit que ses réponses
+    repondre(ludo, "a1", "conforme")
+    repondre(ludo, "a2", "non_conforme")
+    repondre(ludo, "a3", "non_conforme")
+    r = base.lot(1)["resultat"]
+    assert r["n"] == 3 and r["accord"] == 1 and r["verdict"]["bon"]
+    # Une réponse de l'admin après coup ne relance pas l'analyse
+    avant = base.lot(1)["analyse_le"]
+    repondre(admin, "a1", "non_conforme")
+    assert base.lot(1)["analyse_le"] == avant
 
 
 def test_analyse_manuelle_partielle(admin, ludo):

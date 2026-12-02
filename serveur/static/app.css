@@ -60,6 +60,11 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor;
   font-size: .78rem; font-weight: 600; white-space: nowrap;
   background: var(--border); color: var(--muted);
 }
+.bandeau-test {
+  margin: 0 12px 4px; padding: 6px 12px; border-radius: 10px;
+  font-size: .85rem; background: var(--warn); color: #fff;
+}
+.bandeau-test a { color: inherit; font-weight: 600; margin-left: 6px; }
 .envoi.hors-ligne { background: var(--warn); color: #fff; }
 .icone {
   width: 40px; height: 40px; flex: none; display: grid; place-items: center;

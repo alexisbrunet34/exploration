@@ -5,7 +5,9 @@ Administration (/admin), réservée aux comptes de VALIDATION_ADMINS :
 - envoi d'un nouveau lot (archive export/lot.zip produite sur le PC) ;
 - analyse de l'accord prothésiste / script, verdict et conseil pour le
   lot suivant (la taille des lots est libre) ;
-- historique des lots.
+- historique des lots ;
+- lien vers la page de validation en mode test (réponses de l'admin
+  enregistrées sous son compte, hors analyse).
 """
 
 import html
@@ -227,6 +229,7 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
     corps = f"""
 <header><h1>Administration</h1>
   <div class='actions' style='margin:0'>
+  <a class='bouton secondaire' href='/'>Tester la page de validation</a>
   <span class='muted'>{_e(compte)}</span>
   <form class='ligne' method='post' action='/deconnexion'>
     <button class='secondaire' type='submit'>Se déconnecter</button></form></div></header>
@@ -234,7 +237,8 @@ def page_admin(config, base, lots, compte: str) -> HTMLResponse:
 <section class='card'><h2>Envoyer un nouveau lot</h2>{bloc_envoi}</section>
 <section class='card'><h2>Historique</h2>{historique}
 <p class='muted petit'>Stats bonnes : {_e(criteres)}, sur tous les cas du lot.
-L'analyse se lance d'elle-même quand
+Tes réponses sur la page de validation (mode test) sont enregistrées à
+part et n'entrent pas dans l'analyse. L'analyse se lance d'elle-même quand
 {_e(config.compte_reference)} a jugé tous les cas du lot, et se refait s'il modifie
 ensuite une réponse.</p></section>"""
     return HTMLResponse(

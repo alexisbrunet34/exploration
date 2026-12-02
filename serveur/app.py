@@ -3,7 +3,8 @@ Serveur de la page de validation.
 
 Toutes les adresses demandent une connexion, sauf la page de connexion et
 /sante ; /admin est réservé aux comptes administrateurs, et la validation
-des cas au seul compte du prothésiste (VALIDATION_COMPTE_REFERENCE). Les lots de cas
+des cas au compte du prothésiste (VALIDATION_COMPTE_REFERENCE) ; les
+administrateurs y ont accès en mode test, sans effet sur l'analyse. Les lots de cas
 (envoyés depuis /admin) sont servis en lecture seule sous /lot/<numéro>/.
 """
 
@@ -290,12 +291,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             return PlainTextResponse("Connexion requise", status_code=401)
 
         chemin = request.url.path
-        if compte is not None and compte != config.compte_reference and (
-                chemin == "/" or chemin.startswith(VALIDATION)):
-            # Seul le prothésiste juge les cas : un autre compte (alexis...)
-            # ne doit pas pouvoir répondre à sa place ni fausser l'analyse
-            if chemin == "/" and compte in config.admins:
-                return RedirectResponse("/admin", status_code=303)
+        if (compte is not None and compte != config.compte_reference
+                and compte not in config.admins
+                and (chemin == "/" or chemin.startswith(VALIDATION))):
+            # Seul le prothésiste juge les cas. Les administrateurs ont la
+            # page en mode test : leurs réponses sont rangées sous leur
+            # propre compte et n'entrent ni dans l'avancement du lot ni
+            # dans l'analyse, qui ne lisent que le compte de référence.
             return PlainTextResponse(
                 f"La validation des cas est réservée au compte "
                 f"« {config.compte_reference} ».", status_code=403)
@@ -382,6 +384,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "Identifiant ou mot de passe incorrect.", nom, suite, status=401,
             )
 
+        if suite == "/" and nom in config.admins and nom != config.compte_reference:
+            suite = "/admin"       # la page de validation reste à « / » (mode test)
         base.effacer_echecs(cle_compte)
         journal.info("connexion : compte « %s », adresse %s", nom, ip or "inconnue")
         duree = config.duree_session_jours * 86400
@@ -449,6 +453,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {
             "compte": request.state.compte,
             "admin": request.state.compte in config.admins,
+            # Mode test (administrateur) : réponses hors analyse
+            "test": request.state.compte != config.compte_reference,
             "lot": _avec_numero(ligne, lot),
             "reponses": reponses,
             "decisions": DECISIONS,
